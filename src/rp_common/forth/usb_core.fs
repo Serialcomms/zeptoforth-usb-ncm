@@ -73,6 +73,12 @@ begin-module usb-core
     [then]
   ;
 
+  : uh@ ( adr -- h ) \ unaligned 16-bit read
+    [ rp2350? ] [if] [inlined] h@ [else]
+      dup c@ swap 1+ c@ 8 lshift or
+    [then]
+  ;
+
   : uh! ( x adr -- ) \ unaligned 16-bit write
     [ rp2350? ] [if] [inlined] h! [else]
       over $ff and over c! swap $ff00 and 8 rshift swap 1+  c!

@@ -18,7 +18,7 @@
 \ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 \ SOFTWARE.
 
-\ USB CDC-NCM class driver, phase Z2: enumeration and link bring-up.
+\ USB CDC-NCM class driver, carrying Ethernet frames over USB.
 \
 \ Owns two interfaces. The communication interface carries an interrupt IN
 \ endpoint for notifications. The data interface has alternate setting 0,
@@ -26,11 +26,32 @@
 \ pair; a host selects setting 1 to bring the link up, which is why the core
 \ had to learn SET_INTERFACE before this file could exist.
 \
-\ At this phase the device enumerates, the host binds its NCM driver and
-\ brings the data interface up, and received NTBs are counted and
-\ discarded. Nothing is transmitted and no datagram is decoded; that is
-\ phase Z3, which adds NTB-16 handling and the zeptoIP frame interface.
-\ ncm-status reports what the host has done so far.
+\ Frames travel in NCM transfer blocks: a header, the datagrams, and a
+\ pointer table saying where in the block each datagram starts. This driver
+\ reads blocks holding any number of datagrams and writes blocks holding
+\ one, which is enough for the light use intended and keeps a frame's
+\ latency down. Full speed USB carries 64 bytes at a time, so a block is
+\ assembled and sent a packet at a time.
+\
+\ The raw frame interface is:
+\
+\   ncm-frame-handler!  ( xt -- )          xt: ( addr bytes -- )
+\   ncm-tx-handler!     ( xt -- )          xt: ( -- )
+\   ncm-send-frame      ( addr bytes -- sent? )
+\   ncm-tx-ready?       ( -- ready? )
+\   ncm-link-up?        ( -- up? )
+\
+\ Both handlers run on this driver's own task, not in the interrupt
+\ handler. A received frame's buffer is valid only for the duration of the
+\ handler call. ncm-send-frame returning false while ncm-tx-ready? is false
+\ is back pressure; the tx handler says when to try again.
+\
+\ Nothing here knows about zeptoIP. The frame interface that joins this
+\ driver to the IP stack is a separate module under extra/, because
+\ <frame-interface> and <buffer-queue> are loaded at runtime and this file
+\ is compiled into the image.
+\
+\ ncm-status reports the link state and the counters.
 \
 \ Requires usb_core.fs.
 
@@ -112,6 +133,45 @@ begin-module usb-class-ncm
   $2A constant NCM_NOTIFY_CONNECTION_SPEED_CHANGE
 
   \ ------------------------------------------------------------------
+  \ NTB-16 layout
+  \ ------------------------------------------------------------------
+
+  \ The signatures as the little-endian cells they read back as: "NCMH"
+  \ heads a transfer block and "NCM0" a datagram pointer table without
+  \ per-datagram CRCs, which is all we advertise.
+  $484D434E constant NCM_NTH16_SIGNATURE
+  $304D434E constant NCM_NDP16_SIGNATURE
+
+  \ Offsets within the transfer block header
+  0  constant nth16-signature
+  4  constant nth16-header-length
+  6  constant nth16-sequence
+  8  constant nth16-block-length
+  10 constant nth16-ndp-index
+  12 constant nth16-size
+
+  \ Offsets within a datagram pointer table
+  0 constant ndp16-signature
+  4 constant ndp16-length
+  6 constant ndp16-next-index
+  8 constant ndp16-first-entry
+
+  \ One entry is a datagram index and a datagram length, and a table is
+  \ terminated by an entry of two zeros
+  4 constant ndp16-entry-size
+
+  \ The smallest legal table: the fixed part and a terminating entry
+  ndp16-first-entry ndp16-entry-size + constant ndp16-min-size
+
+  \ A table holding one datagram: the fixed part, its entry, and the
+  \ terminating entry
+  ndp16-first-entry ndp16-entry-size 2 * + constant ndp16-one-datagram-size
+
+  \ How many pointer tables we will follow in one received block before
+  \ deciding the chain is malformed
+  8 constant ncm-max-rx-ndps
+
+  \ ------------------------------------------------------------------
   \ Class state
   \ ------------------------------------------------------------------
 
@@ -144,21 +204,44 @@ begin-module usb-class-ncm
   13 buffer: ncm-mac-string
 
   \ NTB assembly buffer for frames arriving from the host
-  ncm-ntb-out-max-size buffer: ncm-rx-ntb
+  ncm-ntb-out-max-size aligned-buffer: ncm-rx-ntb
 
   \ How much of the NTB being received has been assembled so far
   variable ncm-rx-offset
 
+  \ NTB buffer for the frame being sent to the host
+  ncm-ntb-in-max-size aligned-buffer: ncm-tx-ntb
+
+  \ Sequence number of the next block we send
+  variable ncm-tx-sequence
+
+  \ Does the block being sent need a zero length packet to end it?
+  variable ncm-tx-zlp?
+
+  \ Called on the NCM task with each Ethernet frame received from the
+  \ host: ( addr bytes -- ).  The buffer is only valid for the call.
+  variable ncm-frame-handler
+
+  \ Called on the NCM task when the transmitter has become free: ( -- )
+  variable ncm-tx-handler
+
   \ Counters, for bring-up diagnosis
   variable ncm-rx-ntbs
   variable ncm-rx-bytes
+  variable ncm-rx-frames
+  variable ncm-rx-frame-bytes
   variable ncm-rx-overruns
+  variable ncm-rx-errors
+  variable ncm-tx-frames
+  variable ncm-tx-frame-bytes
+  variable ncm-tx-oversize
 
   \ Task carrying the NTB work, which must not run in the interrupt
   \ handler because decoding and handing frames onward can block
   variable ncm-mailbox
   variable ncm-task
   variable ncm-rx-event
+  variable ncm-tx-done-event
 
   \ NCM data endpoint to Host
   usb-endpoint-profile buffer: EP2-to-Host
@@ -396,6 +479,108 @@ begin-module usb-class-ncm
     ncm-arm-rx
   ;
 
+  \ Is the header at the start of the received block one we can follow?
+  \ wBlockLength is the host's own account of the block's length, so it
+  \ is checked against what actually arrived before being trusted.
+  : ncm-nth16-valid? { bytes -- valid? }
+    false { valid? }
+    bytes nth16-size >= if
+      ncm-rx-ntb nth16-signature +     u@  NCM_NTH16_SIGNATURE =
+      ncm-rx-ntb nth16-header-length + uh@ nth16-size =       and
+      ncm-rx-ntb nth16-block-length +  uh@ nth16-size >       and
+      ncm-rx-ntb nth16-block-length +  uh@ bytes <=           and
+      to valid?
+    then
+    valid?
+  ;
+
+  \ Does a datagram the host points at lie wholly inside the block, and
+  \ is it a plausible Ethernet frame?
+  : ncm-datagram-valid? { index length block -- valid? }
+    length 0>
+    length ncm-max-segment-size <= and
+    index nth16-size >=           and
+    index length + block <=       and
+  ;
+
+  \ Hand one datagram to the frame handler
+  : ncm-deliver-datagram { index length -- }
+    ncm-frame-handler @ { handler }
+    handler if
+      ncm-rx-ntb index + length handler execute
+      1 ncm-rx-frames +!
+      length ncm-rx-frame-bytes +!
+    then
+  ;
+
+  \ Walk one datagram pointer table, delivering each datagram it points
+  \ at, and return the offset of the next table or zero if this was the
+  \ last.  The table ends at an entry of two zeros or at its own length.
+  : ncm-walk-ndp { ndp block -- next-ndp }
+    ncm-rx-ntb ndp + { ndp-addr }
+    ndp-addr ndp16-length +     uh@ { ndp-length }
+    ndp-addr ndp16-next-index + uh@ { next-ndp }
+    ndp16-first-entry 0 0 true { entry index length more? }
+    \ the length the table declares for itself is the host's word, so it
+    \ is checked against the block before any entry is read through it
+    ndp-length ndp16-min-size < ndp ndp-length + block > or if
+      1 ncm-rx-errors +!
+      0 to next-ndp
+      false to more?
+    then
+    begin
+      more? entry ndp16-entry-size + ndp-length <= and
+    while
+      ndp-addr entry +     uh@ to index
+      ndp-addr entry + 2 + uh@ to length
+      index 0= length 0= and if
+        \ the terminating entry
+        false to more?
+      else
+        index length block ncm-datagram-valid? if
+          index length ncm-deliver-datagram
+          entry ndp16-entry-size + to entry
+        else
+          1 ncm-rx-errors +!
+          false to more?
+        then
+      then
+    repeat
+    next-ndp
+  ;
+
+  \ Does a pointer table at this offset lie inside the block, clear of
+  \ the header?
+  : ncm-ndp-in-block? { ndp block -- in? }
+    ndp nth16-size >=
+    ndp ndp16-min-size + block <= and
+  ;
+
+  \ Decode a complete received block and deliver its datagrams.  The
+  \ table chain is followed for a bounded number of steps, so a block
+  \ whose tables point at each other cannot spin here.
+  : ncm-decode-rx-ntb { bytes -- }
+    bytes ncm-nth16-valid? 0= if
+      1 ncm-rx-errors +!
+    else
+      ncm-rx-ntb nth16-block-length + uh@ { block }
+      ncm-rx-ntb nth16-ndp-index +    uh@ { ndp }
+      ncm-max-rx-ndps { guard }
+      begin ndp 0= not guard 0> and while
+        ndp block ncm-ndp-in-block? if
+          ncm-rx-ntb ndp + ndp16-signature + u@ NCM_NDP16_SIGNATURE = if
+            ndp block ncm-walk-ndp to ndp
+          else
+            1 ncm-rx-errors +! 0 to ndp
+          then
+        else
+          1 ncm-rx-errors +! 0 to ndp
+        then
+        guard 1- to guard
+      repeat
+    then
+  ;
+
   \ Data endpoint buffer completion, from the host.  Assembling the NTB
   \ here is bounded work; what to do with a complete one is not, so that
   \ goes to the task.  The endpoint stays unarmed until the task has
@@ -418,25 +603,115 @@ begin-module usb-class-ncm
     then
   ;
 
-  \ Data endpoint buffer completion, to the host.  Phase Z3 continues a
-  \ multi-packet NTB from here.
+  \ Deal with one complete received block: count it, decode it, then
+  \ listen again
+  : ncm-handle-rx-ntb ( -- )
+    1 ncm-rx-ntbs +!
+    ncm-rx-offset @ dup ncm-rx-bytes +! ncm-decode-rx-ntb
+    ncm-discard-rx-ntb
+  ;
+
+  \ ------------------------------------------------------------------
+  \ Transmit path
+  \ ------------------------------------------------------------------
+
+  \ Round an offset up to the four byte boundary we told the host to
+  \ expect a datagram pointer table on
+  : ncm-align-ndp ( offset -- offset )
+    3 + [ 4 1- not ] literal and
+  ;
+
+  \ Build a block around one Ethernet frame and return its total length,
+  \ or zero if it will not fit.  Layout is the header, the datagram, then
+  \ an aligned pointer table holding one entry and its terminator.
+  : ncm-build-tx-ntb { addr bytes -- block | 0 }
+    0 { block }
+    nth16-size bytes + ncm-align-ndp { ndp }
+    ndp ndp16-one-datagram-size + { total }
+    total ncm-ntb-in-max-size <= if
+      ncm-tx-ntb total 0 fill
+      NCM_NTH16_SIGNATURE ncm-tx-ntb nth16-signature +     !
+      nth16-size          ncm-tx-ntb nth16-header-length + uh!
+      ncm-tx-sequence @   ncm-tx-ntb nth16-sequence +      uh!
+      total               ncm-tx-ntb nth16-block-length +  uh!
+      ndp                 ncm-tx-ntb nth16-ndp-index +     uh!
+      addr ncm-tx-ntb nth16-size + bytes move
+      NCM_NDP16_SIGNATURE     ncm-tx-ntb ndp + ndp16-signature +   !
+      ndp16-one-datagram-size ncm-tx-ntb ndp + ndp16-length +      uh!
+      0                       ncm-tx-ntb ndp + ndp16-next-index +  uh!
+      nth16-size              ncm-tx-ntb ndp + ndp16-first-entry + uh!
+      bytes               ncm-tx-ntb ndp + ndp16-first-entry + 2 + uh!
+      \ the terminating entry is already zero from the fill
+      total to block
+    then
+    block
+  ;
+
+  \ Can a frame be handed over right now?
+  : ncm-tx-ready? ( -- ready? )
+    ncm-link-up? EP2-to-Host endpoint-busy? @ 0= and
+  ;
+
+  \ Send one Ethernet frame to the host, reporting whether it was taken.
+  \ A false return while ncm-tx-ready? is false is back pressure, not a
+  \ failure: the caller should try again when the transmitter frees up.
+  : ncm-send-frame { addr bytes -- sent? }
+    false { sent? }
+    bytes 0> bytes ncm-max-segment-size <= and if
+      ncm-tx-ready? if
+        addr bytes ncm-build-tx-ntb { total }
+        total if
+          \ a block that is a whole number of packets long needs a zero
+          \ length packet to tell the host where it ends
+          total ncm-data-packet-size 1 - and 0= ncm-tx-zlp? !
+          1 ncm-tx-sequence +!
+          1 ncm-tx-frames +!
+          bytes ncm-tx-frame-bytes +!
+          0 EP2-to-Host processed-bytes !
+          EP2-to-Host total ncm-tx-ntb usb-start-transfer-to-host
+          true to sent?
+        else
+          1 ncm-tx-oversize +!
+        then
+      then
+    else
+      1 ncm-tx-oversize +!
+    then
+    sent?
+  ;
+
+  \ Data endpoint buffer completion, to the host.  A block is longer than
+  \ one packet, so the rest of it is sent from here a packet at a time.
   : ep2-handler-to-host ( -- )
     EP2-to-Host usb-update-transfer-bytes
     EP2-to-Host usb-toggle-data-pid
-    false EP2-to-Host endpoint-busy? !
-  ;
-
-  \ Deal with one complete NTB. Phase Z3 decodes it here and passes its
-  \ datagrams to zeptoIP; for now it is counted and dropped.
-  : ncm-handle-rx-ntb ( -- )
-    1 ncm-rx-ntbs +!
-    ncm-rx-offset @ ncm-rx-bytes +!
-    ncm-discard-rx-ntb
+    EP2-to-Host usb-update-endpoint-byte-counts
+    EP2-to-Host usb-get-next-packet-size-to-host { next-bytes }
+    next-bytes 0> if
+      EP2-to-Host next-bytes EP2-to-Host usb-get-continue-source-address
+      usb-build-data-packet
+      EP2-to-Host next-bytes usb-send-data-packet
+    else
+      ncm-tx-zlp? @ if
+        false ncm-tx-zlp? !
+        EP2-to-Host 0 usb-send-data-packet
+      else
+        false EP2-to-Host endpoint-busy? !
+        1 ncm-tx-done-event !
+        0 ncm-task @ notify
+      then
+    then
   ;
 
   \ ------------------------------------------------------------------
   \ Task
   \ ------------------------------------------------------------------
+
+  \ Install the handler called with each received Ethernet frame
+  : ncm-frame-handler! ( xt -- ) ncm-frame-handler ! ;
+
+  \ Install the handler called when the transmitter becomes free
+  : ncm-tx-handler! ( xt -- ) ncm-tx-handler ! ;
 
   : ncm-handler
     begin
@@ -446,13 +721,18 @@ begin-module usb-class-ncm
           0 ncm-rx-event !
           ncm-handle-rx-ntb
         then
-      ncm-rx-event @ 0= until
+        ncm-tx-done-event @ if
+          0 ncm-tx-done-event !
+          ncm-tx-handler @ ?execute
+        then
+      ncm-rx-event @ 0= ncm-tx-done-event @ 0= and until
     again
   ;
 
   : ncm-task-init ( -- )
     0 ncm-mailbox !
     0 ncm-rx-event !
+    0 ncm-tx-done-event !
     0 ['] ncm-handler 1024 256 512 spawn ncm-task !
     c" ncm-handler" ncm-task @ task-name!
     ncm-mailbox 1 ncm-task @ config-notify
@@ -557,9 +837,16 @@ begin-module usb-class-ncm
     ." link up:          " ncm-link-up? if ." yes" else ." no" then cr
     ." packet filter:    " ncm-packet-filter @ . cr
     ." NTB input size:   " ncm-ntb-input-size @ . cr
-    ." NTBs received:    " ncm-rx-ntbs @ . cr
-    ." bytes received:   " ncm-rx-bytes @ . cr
-    ." NTB overruns:     " ncm-rx-overruns @ . cr
+    ." blocks in:        " ncm-rx-ntbs @ . cr
+    ." block bytes in:   " ncm-rx-bytes @ . cr
+    ." frames in:        " ncm-rx-frames @ . cr
+    ." frame bytes in:   " ncm-rx-frame-bytes @ . cr
+    ." frames out:       " ncm-tx-frames @ . cr
+    ." frame bytes out:  " ncm-tx-frame-bytes @ . cr
+    ." transmit ready:   " ncm-tx-ready? if ." yes" else ." no" then cr
+    ." block overruns:   " ncm-rx-overruns @ . cr
+    ." malformed blocks: " ncm-rx-errors @ . cr
+    ." frames too large: " ncm-tx-oversize @ . cr
   ;
 
   \ ------------------------------------------------------------------
@@ -567,6 +854,19 @@ begin-module usb-class-ncm
   \ ------------------------------------------------------------------
 
   \ Called once at USB initialisation
+  \ Zero the bring-up counters
+  : init-ncm-counters ( -- )
+    0 ncm-rx-ntbs !
+    0 ncm-rx-bytes !
+    0 ncm-rx-frames !
+    0 ncm-rx-frame-bytes !
+    0 ncm-rx-overruns !
+    0 ncm-rx-errors !
+    0 ncm-tx-frames !
+    0 ncm-tx-frame-bytes !
+    0 ncm-tx-oversize !
+  ;
+
   : init-ncm ( -- )
     generate-ncm-mac
     init-ncm-ntb-parameters
@@ -574,9 +874,11 @@ begin-module usb-class-ncm
     0 ncm-packet-filter !
     ncm-notify-idle ncm-notify-state !
     0 ncm-rx-offset !
-    0 ncm-rx-ntbs !
-    0 ncm-rx-bytes !
-    0 ncm-rx-overruns !
+    0 ncm-tx-sequence !
+    false ncm-tx-zlp? !
+    0 ncm-frame-handler !
+    0 ncm-tx-handler !
+    init-ncm-counters
     ncm-task-init
   ;
 

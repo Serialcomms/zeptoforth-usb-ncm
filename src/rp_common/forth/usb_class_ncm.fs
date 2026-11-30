@@ -241,7 +241,7 @@ begin-module usb-class-ncm
   variable ncm-mailbox
   variable ncm-task
   variable ncm-rx-event
-  variable ncm-tx-done-event
+  variable ncm-tx-event
 
   \ NCM data endpoint to Host
   usb-endpoint-profile buffer: EP2-to-Host
@@ -697,7 +697,7 @@ begin-module usb-class-ncm
         EP2-to-Host 0 usb-send-data-packet
       else
         false EP2-to-Host endpoint-busy? !
-        1 ncm-tx-done-event !
+        1 ncm-tx-event !
         0 ncm-task @ notify
       then
     then
@@ -710,8 +710,20 @@ begin-module usb-class-ncm
   \ Install the handler called with each received Ethernet frame
   : ncm-frame-handler! ( xt -- ) ncm-frame-handler ! ;
 
-  \ Install the handler called when the transmitter becomes free
+  \ Install the handler called when the transmitter wants work
   : ncm-tx-handler! ( xt -- ) ncm-tx-handler ! ;
+
+  \ Ask for the transmit handler to be run, because a frame may now be
+  \ waiting for it.  Callers outside this driver use this rather than
+  \ calling ncm-send-frame themselves, so that every frame is handed over
+  \ from this driver's own task and the endpoint has a single owner.
+  : ncm-kick-tx ( -- )
+    ncm-task @ { the-task }
+    the-task if
+      1 ncm-tx-event !
+      0 the-task notify
+    then
+  ;
 
   : ncm-handler
     begin
@@ -721,18 +733,18 @@ begin-module usb-class-ncm
           0 ncm-rx-event !
           ncm-handle-rx-ntb
         then
-        ncm-tx-done-event @ if
-          0 ncm-tx-done-event !
+        ncm-tx-event @ if
+          0 ncm-tx-event !
           ncm-tx-handler @ ?execute
         then
-      ncm-rx-event @ 0= ncm-tx-done-event @ 0= and until
+      ncm-rx-event @ 0= ncm-tx-event @ 0= and until
     again
   ;
 
   : ncm-task-init ( -- )
     0 ncm-mailbox !
     0 ncm-rx-event !
-    0 ncm-tx-done-event !
+    0 ncm-tx-event !
     0 ['] ncm-handler 1024 256 512 spawn ncm-task !
     c" ncm-handler" ncm-task @ task-name!
     ncm-mailbox 1 ncm-task @ config-notify

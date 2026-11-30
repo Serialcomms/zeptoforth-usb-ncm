@@ -1,0 +1,118 @@
+\ Copyright (c) 2026 Serialcomms (GitHub)
+\
+\ Permission is hereby granted, free of charge, to any person obtaining a copy
+\ of this software and associated documentation files (the "Software"), to deal
+\ in the Software without restriction, including without limitation the rights
+\ to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+\ copies of the Software, and to permit persons to whom the Software is
+\ furnished to do so, subject to the following conditions:
+\
+\ The above copyright notice and this permission notice shall be included in
+\ all copies or substantial portions of the Software.
+\
+\ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+\ IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+\ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+\ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+\ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+\ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+\ SOFTWARE.
+
+\ Bring zeptoIPv4 up over the USB CDC-NCM link.  This is the counterpart of
+\ net_tools/pico_w_ipv4_base.fs, and exposes the same two names, my-interface
+\ and the net object, so a tool written against that one needs only its
+\ imports changed.
+\
+\ Load extra/rp_common/usb_ncm_net_ipv4_all.fs first, then one of:
+\
+\   192 168 7 1 net-misc::make-ipv4-addr
+\   255 255 255 0 net-misc::make-ipv4-addr
+\   192 168 7 2 net-misc::make-ipv4-addr
+\   192 168 7 2 net-misc::make-ipv4-addr
+\   usb-ncm-net::init-static-ipv4
+\
+\   usb-ncm-net::init-dhcp-ipv4
+\
+\ A USB device does not serve DHCP; only a host should.  So unless the host
+\ is running a DHCP server on this link, of its own accord or through
+\ internet connection sharing, configure both ends by hand with
+\ init-static-ipv4.  The gateway and DNS addresses in that case are
+\ whatever the host offers, or the host's own address on this link if it is
+\ routing for you.
+
+begin-module usb-ncm-net
+
+  oo import
+  net-misc import
+  net-consts import
+  net-config import
+  net import
+  net-ipv4 import
+  frame-process import
+  endpoint-process import
+  simple-net-ipv4 import
+  simple-usb-ncm-net-ipv4 import
+  usb-ncm-frame import
+  usb-class-ncm import
+
+  \ The networking and interface object
+  <simple-usb-ncm-net-ipv4> class-size buffer: my-usb-ncm-net
+
+  \ The zeptoIP interface, for tools to send and listen on
+  variable my-interface
+
+  \ Wait until the host brings the link up, which it does by selecting the
+  \ data interface's second alternate setting
+  : wait-for-link ( -- )
+    ncm-link-up? not if
+      cr ." Waiting for the host to bring the NCM link up..."
+      begin ncm-link-up? dup not if 100 ms then until
+    then
+  ;
+
+  \ Report the addresses in use
+  : print-ipv4-config ( -- )
+    my-interface @ intf-ipv4-addr@ cr ." IPv4 address: " ipv4.
+    my-interface @ intf-ipv4-netmask@ cr ." IPv4 netmask: " ipv4.
+    my-interface @ gateway-ipv4-addr@ cr ." Gateway IPv4 address: " ipv4.
+    my-interface @ dns-server-ipv4-addr@ cr ." DNS server IPv4 address: " ipv4.
+    cr
+  ;
+
+  \ Report the state of the link itself
+  : print-link-status ( -- )
+    cr ." MAC address: " ncm-mac-string count type
+    cr ncm-status
+    usb-ncm-frame-status
+  ;
+
+  \ Build the interface and start the stack's processes, without taking an
+  \ address
+  : init-usb-ncm-net ( -- )
+    <simple-usb-ncm-net-ipv4> my-usb-ncm-net init-object
+    my-usb-ncm-net net-interface@ my-interface !
+    my-usb-ncm-net init-net
+    my-usb-ncm-net run-net-process
+  ;
+
+  \ Bring the interface up with addresses set by hand
+  : init-static-ipv4 { ipv4 netmask gateway dns -- }
+    init-usb-ncm-net
+    ipv4    my-interface @ intf-ipv4-addr!
+    netmask my-interface @ intf-ipv4-netmask!
+    gateway my-interface @ gateway-ipv4-addr!
+    dns     my-interface @ dns-server-ipv4-addr!
+    print-ipv4-config
+  ;
+
+  \ Bring the interface up and ask the host for an address, which needs the
+  \ host to be running a DHCP server on this link
+  : init-dhcp-ipv4 ( -- )
+    init-usb-ncm-net
+    wait-for-link
+    cr ." Discovering IPv4 address..."
+    my-interface @ discover-ipv4-addr
+    print-ipv4-config
+  ;
+
+end-module

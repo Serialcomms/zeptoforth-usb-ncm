@@ -627,9 +627,12 @@ begin-module usb-class-msc
     EP4-to-Pico msc-data-packet-size usb-receive-data-packet
   ;
 
-  \ Register the mass storage class driver with the USB core
-  : register-msc-class ( -- )
+  \ Register the mass storage class driver with the USB core.  Its single
+  \ interface has only alternate setting 0, so it needs no
+  \ class-set-interface-hook; the core handles SET_INTERFACE for it.
+  : register-msc-class { first-interface -- }
     register-usb-class { driver }
+    first-interface msc-interface-count driver class-interfaces!
     ['] init-msc            driver class-init-hook !
     ['] configure-msc       driver class-configured-hook !
     ['] msc-request-to-host driver class-request-to-host-hook !

@@ -183,8 +183,15 @@ begin-module usb-core
   \ Number of endpoints the USB hardware provides
   16 constant max-usb-endpoints
 
+  \ Highest number of interfaces one composite device may declare
+  8 constant max-usb-interfaces
+
   \ A class driver's hooks into the core.  Any hook may be left zero.
   begin-structure usb-class-driver
+    \ Lowest interface number this class owns, set at registration
+    field: class-first-interface
+    \ How many consecutive interfaces this class owns
+    field: class-interface-count
     \ Called once from init-usb-core, before interrupts are enabled
     field: class-init-hook
     \ Called from usb-set-device-configuration
@@ -197,6 +204,11 @@ begin-module usb-core
     field: class-request-to-host-hook
     \ Class request to the Pico; the hook returns true if it handled it
     field: class-request-to-pico-hook
+    \ The host selected an alternate setting for one of this class's
+    \ interfaces: ( alt-setting interface -- accepted? ).  With no hook,
+    \ only alternate setting 0 is accepted, which is all a class whose
+    \ interfaces have a single setting needs.
+    field: class-set-interface-hook
   end-structure
 
   \ The registered class drivers
@@ -209,9 +221,33 @@ begin-module usb-core
   max-usb-endpoints cells buffer: ep-to-host-handlers
   max-usb-endpoints cells buffer: ep-to-pico-handlers
 
+  \ Each interface's currently selected alternate setting
+  max-usb-interfaces buffer: usb-interface-alts
+
   \ Address of the class driver at an index
   : usb-class-driver@ ( index -- driver )
     usb-class-driver * usb-class-drivers +
+  ;
+
+  \ Address of an interface's current alternate setting
+  : usb-interface-alt-addr ( interface -- addr )
+    usb-interface-alts +
+  ;
+
+  \ An interface's current alternate setting
+  : usb-interface-alt@ ( interface -- alt-setting )
+    usb-interface-alt-addr c@
+  ;
+
+  \ Record an interface's current alternate setting
+  : usb-interface-alt! { alt-setting interface -- }
+    alt-setting interface usb-interface-alt-addr c!
+  ;
+
+  \ Return every interface to alternate setting 0, as a bus reset and a
+  \ SET_CONFIGURATION both do
+  : init-usb-interface-alts ( -- )
+    usb-interface-alts max-usb-interfaces 0 fill
   ;
 
   \ Discard all registered class drivers and endpoint handlers
@@ -220,16 +256,61 @@ begin-module usb-core
     usb-class-drivers max-usb-classes usb-class-driver * 0 fill
     ep-to-host-handlers max-usb-endpoints cells 0 fill
     ep-to-pico-handlers max-usb-endpoints cells 0 fill
+    init-usb-interface-alts
   ;
 
   \ More class drivers registered than max-usb-classes allows
   : x-too-many-usb-classes ( -- ) ." too many USB class drivers" cr ;
+
+  \ More interfaces declared than max-usb-interfaces allows
+  : x-too-many-usb-interfaces ( -- ) ." too many USB interfaces" cr ;
 
   \ Claim a class driver slot; returns the driver for its hooks to be set
   : register-usb-class ( -- driver )
     usb-class-count @ max-usb-classes < averts x-too-many-usb-classes
     usb-class-count @ usb-class-driver@
     1 usb-class-count +!
+  ;
+
+  \ Record the run of interface numbers a class driver owns
+  : class-interfaces! { first count driver -- }
+    first count + max-usb-interfaces <= averts x-too-many-usb-interfaces
+    first driver class-first-interface !
+    count driver class-interface-count !
+  ;
+
+  \ Does a class driver own this interface number?
+  : class-owns-interface? { interface driver -- owns? }
+    interface driver class-first-interface @ >=
+    interface driver class-first-interface @ driver class-interface-count @ +
+    < and
+  ;
+
+  \ The class driver owning an interface number, or zero if none does
+  : usb-class-for-interface { interface -- driver | 0 }
+    0 0 { found driver }
+    usb-class-count @ 0 ?do
+      found 0= if
+        i usb-class-driver@ to driver
+        interface driver class-owns-interface? if driver to found then
+      then
+    loop
+    found
+  ;
+
+  \ Ask the interface's owning class driver to select an alternate setting
+  : usb-select-interface-alt { alt-setting interface -- accepted? }
+    false 0 { accepted? hook }
+    interface usb-class-for-interface { driver }
+    driver if
+      driver class-set-interface-hook @ to hook
+      hook if
+        alt-setting interface hook execute to accepted?
+      else
+        alt-setting 0= to accepted?
+      then
+    then
+    accepted?
   ;
 
   \ Register an endpoint-to-host buffer completion handler
@@ -622,10 +703,35 @@ begin-module usb-core
   \ Set device configuration when instructed to by host
   : usb-set-device-configuration ( -- )
     usb-ack-control-out-request
+    init-usb-interface-alts
     configure-usb-classes
     \ device not ready to use until this point reached
     true usb-device-configured? !
     1 usb-device-confignum !
+  ;
+
+  \ Host selected an alternate setting for an interface.  A class whose
+  \ interfaces have only one setting needs no hook for this: the core
+  \ accepts setting 0 and stalls anything else on its behalf.
+  : usb-set-interface ( -- )
+    usb-setup setup-index h@ { interface }
+    usb-setup setup-value h@ { alt-setting }
+    alt-setting interface usb-select-interface-alt if
+      alt-setting interface usb-interface-alt!
+      usb-ack-control-out-request
+    else
+      usb-stall-ep0-request-to-pico
+    then
+  ;
+
+  \ Host asked which alternate setting an interface is using
+  : usb-get-interface ( -- )
+    usb-setup setup-index h@ { interface }
+    interface usb-class-for-interface if
+      1 interface usb-interface-alt-addr usb-start-control-transfer-to-host
+    else
+      usb-stall-ep0-respond-to-host
+    then
   ;
 
   \ Route standard setup type request to Host request handler word
@@ -633,6 +739,7 @@ begin-module usb-core
     usb-setup setup-request c@ case
       USB_REQUEST_GET_DESCRIPTOR of usb-send-descriptor-to-host endof
       USB_REQUEST_GET_CONFIGURATION of usb-send-config-to-host endof
+      USB_REQUEST_GET_INTERFACE of usb-get-interface endof
       usb-stall-ep0-respond-to-host
     endcase
   ;
@@ -642,6 +749,7 @@ begin-module usb-core
     usb-setup setup-request c@ case
       USB_REQUEST_SET_ADDRESS of usb-set-device-address endof
       USB_REQUEST_SET_CONFIGURATION of usb-set-device-configuration endof
+      USB_REQUEST_SET_INTERFACE of usb-set-interface endof
       usb-stall-ep0-request-to-pico
     endcase
   ;
@@ -659,28 +767,71 @@ begin-module usb-core
   \ Class requests
   \ ------------------------------------------------------------------
 
-  \ Offer a to-host class request to each class driver until one takes it
-  : dispatch-class-request-to-host ( -- handled? )
+  \ Run one class driver's to-host class request hook
+  : try-class-request-to-host { driver -- handled? }
     false 0 { handled? hook }
+    driver if
+      driver class-request-to-host-hook @ to hook
+      hook if hook execute to handled? then
+    then
+    handled?
+  ;
+
+  \ Run one class driver's to-Pico class request hook
+  : try-class-request-to-pico { driver -- handled? }
+    false 0 { handled? hook }
+    driver if
+      driver class-request-to-pico-hook @ to hook
+      hook if hook execute to handled? then
+    then
+    handled?
+  ;
+
+  \ Offer a to-host class request to each class driver until one takes it
+  : offer-class-request-to-host ( -- handled? )
+    false 0 { handled? driver }
     usb-class-count @ 0 ?do
       handled? not if
-        i usb-class-driver@ class-request-to-host-hook @ to hook
-        hook if hook execute to handled? then
+        i usb-class-driver@ to driver
+        driver try-class-request-to-host to handled?
       then
     loop
     handled?
   ;
 
   \ Offer a to-Pico class request to each class driver until one takes it
-  : dispatch-class-request-to-pico ( -- handled? )
-    false 0 { handled? hook }
+  : offer-class-request-to-pico ( -- handled? )
+    false 0 { handled? driver }
     usb-class-count @ 0 ?do
       handled? not if
-        i usb-class-driver@ class-request-to-pico-hook @ to hook
-        hook if hook execute to handled? then
+        i usb-class-driver@ to driver
+        driver try-class-request-to-pico to handled?
       then
     loop
     handled?
+  ;
+
+  \ The class driver the host addressed, where it named an interface in
+  \ wIndex, and zero otherwise
+  : usb-addressed-class ( -- driver | 0 )
+    usb-setup setup-recipient c@ USB_REQ_TYPE_RECIPIENT_INTERFACE = if
+      usb-setup setup-index h@ usb-class-for-interface
+    else
+      0
+    then
+  ;
+
+  \ Route a to-host class request to the class owning the interface the
+  \ host named, falling back to offering it to every class driver
+  : dispatch-class-request-to-host ( -- handled? )
+    usb-addressed-class try-class-request-to-host
+    dup not if drop offer-class-request-to-host then
+  ;
+
+  \ Route a to-Pico class request, as above
+  : dispatch-class-request-to-pico ( -- handled? )
+    usb-addressed-class try-class-request-to-pico
+    dup not if drop offer-class-request-to-pico then
   ;
 
   \ USB class setup type direction routing.  An unhandled class request is
@@ -743,6 +894,7 @@ begin-module usb-core
     false usb-device-configured? !
     0 usb-device-confignum !
     false usb-readied? !
+    init-usb-interface-alts
     reset-usb-classes
   ;
 

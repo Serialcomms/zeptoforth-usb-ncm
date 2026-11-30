@@ -434,9 +434,12 @@ begin-module usb-class-cdc
     usb-set-modem-offline
   ;
 
-  \ Register the CDC/ACM class driver with the USB core
-  : register-cdc-class ( -- )
+  \ Register the CDC/ACM class driver with the USB core.  Both of this
+  \ class's interfaces have only alternate setting 0, so it needs no
+  \ class-set-interface-hook; the core handles SET_INTERFACE for it.
+  : register-cdc-class { first-interface -- }
     register-usb-class { driver }
+    first-interface cdc-interface-count driver class-interfaces!
     ['] init-cdc             driver class-init-hook !
     ['] configure-cdc        driver class-configured-hook !
     ['] detach-cdc           driver class-detach-hook !

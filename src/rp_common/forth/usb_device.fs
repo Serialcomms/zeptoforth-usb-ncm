@@ -118,8 +118,8 @@ begin-module usb-device
   \ Register this device's class drivers and descriptors, then start USB
   : init-usb ( -- )
     init-usb-class-registry
-    register-cdc-class
-    register-msc-class
+    cdc-first-interface register-cdc-class
+    msc-first-interface register-msc-class
     device-data config-data config-data-size
     usb-string-table usb-string-table-count usb-descriptors!
     init-usb-core

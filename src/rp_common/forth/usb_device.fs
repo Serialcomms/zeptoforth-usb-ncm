@@ -21,13 +21,14 @@
 \ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 \ SOFTWARE.
 
-\ The composite USB device zeptoforth presents: a CDC/ACM console plus a
-\ mass storage interface.
+\ The composite USB device zeptoforth presents: a CDC/ACM console, a mass
+\ storage interface and a CDC-NCM network interface.
 \
 \ This is the only file that knows which classes are present.  It allocates
-\ interface numbers, assembles the configuration descriptor from each class's
-\ own descriptor fragment, and registers the class drivers with the core.
-\ Endpoint numbers are chosen by the class files themselves.
+\ interface numbers and string descriptor indices, assembles the
+\ configuration descriptor from each class's own descriptor fragment, and
+\ registers the class drivers with the core.  Endpoint numbers are chosen by
+\ the class files themselves.
 \
 \ Requires usb_core.fs and the class files it names below.
 
@@ -37,14 +38,39 @@ begin-module usb-device
   usb-constants import
   usb-class-cdc import
   usb-class-msc import
+  usb-class-ncm import
 
   \ ------------------------------------------------------------------
   \ Interface numbering
   \ ------------------------------------------------------------------
 
+  \ The console keeps interfaces 0 and 1; anything added goes after it.
   0 constant cdc-first-interface
   cdc-first-interface cdc-interface-count + constant msc-first-interface
-  msc-first-interface msc-interface-count + constant usb-interface-count
+  msc-first-interface msc-interface-count + constant ncm-first-interface
+  ncm-first-interface ncm-interface-count + constant usb-interface-count
+
+  \ ------------------------------------------------------------------
+  \ String descriptors
+  \ ------------------------------------------------------------------
+
+  : usb-string-1 ( -- addr ) c" zeptoforth" ;
+  : usb-string-2 ( -- addr ) c" zeptoforth CDC Console" ;
+
+  \ String descriptor indices 1 upwards; index 0 is the language ID, which
+  \ the core supplies.  usb-string-3 is the serial number the core
+  \ generates from the board's unique ID, and ncm-mac-string is the MAC
+  \ address the NCM Ethernet functional descriptor points at.
+  create usb-string-table
+  ' usb-string-1 ,
+  ' usb-string-2 ,
+  ' usb-string-3 ,
+
+  \ The next entry's index, which the NCM descriptors need
+  here usb-string-table - cell / 1+ constant ncm-mac-string-index
+  ' ncm-mac-string ,
+
+  here usb-string-table - cell / constant usb-string-table-count
 
   \ ------------------------------------------------------------------
   \ Device descriptor
@@ -90,26 +116,10 @@ begin-module usb-device
     $80 c, $FA c, ;desc
   cdc-first-interface cdc-config-descriptors
   msc-first-interface msc-config-descriptors
+  ncm-first-interface ncm-mac-string-index ncm-config-descriptors
 
   here config-data - cell align, constant config-data-size
   config-data-size config-data 2 + hcurrent!
-
-  \ ------------------------------------------------------------------
-  \ String descriptors
-  \ ------------------------------------------------------------------
-
-  : usb-string-1 ( -- addr ) c" zeptoforth" ;
-  : usb-string-2 ( -- addr ) c" zeptoforth CDC Console" ;
-
-  \ String descriptor indices 1 upwards; index 0 is the language ID, which
-  \ the core supplies.  usb-string-3 is the serial number the core generates
-  \ from the board's unique ID.
-  create usb-string-table
-  ' usb-string-1 ,
-  ' usb-string-2 ,
-  ' usb-string-3 ,
-
-  here usb-string-table - cell / constant usb-string-table-count
 
   \ ------------------------------------------------------------------
   \ Bring-up
@@ -120,6 +130,7 @@ begin-module usb-device
     init-usb-class-registry
     cdc-first-interface register-cdc-class
     msc-first-interface register-msc-class
+    ncm-first-interface register-ncm-class
     device-data config-data config-data-size
     usb-string-table usb-string-table-count usb-descriptors!
     init-usb-core

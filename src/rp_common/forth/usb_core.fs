@@ -445,6 +445,16 @@ begin-module usb-core
     USB_EP_ENABLE                         endpoint endpoint-control @ bis!
   ;
 
+  \ Disable an endpoint, as an interface dropping back to alternate
+  \ setting 0 does.  Endpoint 0 has no control register and is never
+  \ disabled, so it is left alone.
+  : disable-usb-endpoint { endpoint -- }
+    endpoint endpoint-control @ ?dup if
+      USB_EP_ENABLE swap bic!
+    then
+    false endpoint endpoint-busy? !
+  ;
+
   \ Initialize USB default/control endpoints 0
   : init-usb-default-endpoints ( -- )
     64 true  USB_BUFFER_CONTROL_TO_HOST_BASE EP0-to-Host init-usb-endpoint-0

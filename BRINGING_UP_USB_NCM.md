@@ -234,12 +234,36 @@ descriptor, which the host takes for its own end of the link, so it is
 ip -o link show | grep enx
 ```
 
-Configure it once, substituting the name from that output:
+Configure the host end once, either way.
+
+**Settings → Network.** The board appears as a second wired connection
+while it is plugged in; its cog button opens the connection, where the
+Details tab names the interface if it is not obvious which entry it is.
+
+1. Settings → Network
+2. the cog beside the board's wired entry
+3. IPv4 tab
+4. IPv4 Method: **Shared to other computers**
+5. Apply, then switch the connection off and on
+
+`nm-connection-editor` has the same setting, as Method in its IPv4
+Settings tab, if Settings does not show the device.
+
+**nmcli.** The same thing, substituting the name from the output above:
 
 ```
 sudo nmcli connection add type ethernet ifname enxe6639857a346 \
     con-name usb-ncm ipv4.method shared
 sudo nmcli connection up usb-ncm
+```
+
+Either way the result is a NetworkManager connection profile with
+`ipv4.method` set to `shared`, so the checks below apply to both. The GUI
+names the profile itself, usually "Wired connection 2", so ask the device
+which profile it ended up on rather than assuming a name:
+
+```
+nmcli -f GENERAL.CONNECTION,IP4.ADDRESS device show enxe6639857a346
 ```
 
 Shared mode puts the host at `10.42.0.1/24` and hands out the rest of that

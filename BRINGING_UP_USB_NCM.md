@@ -24,6 +24,21 @@ Every class file is loaded whichever classes are selected, because
 made conditional. An unselected class costs its code in flash but registers
 nothing: no interface, no endpoints, no task.
 
+That cost is deliberate. The alternative is a per-combination include list,
+and the include list is the part worth not duplicating: there are 40 setup
+files across these four combinations and the platforms they cover, each
+including 57 files, and two combinations for the same platform differ by
+three lines. Selecting with constants keeps that difference at three lines;
+conditional includes would make each of the 40 a variant of a 57-line list
+to be kept in step, which is where files like these drift apart. Flash is
+the cheaper thing to spend.
+
+The flash an unselected class costs has not been measured. Loading one
+setup file with `usb-msc?` false and another with it true, then comparing
+the flash remaining after each, would put a number on it, and if that
+number turned out to matter the decision is worth revisiting for the
+largest class rather than in general.
+
 The setup files are:
 
 | Setup file | Console | Classes | Config descriptor |

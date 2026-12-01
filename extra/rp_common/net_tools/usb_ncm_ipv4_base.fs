@@ -61,6 +61,24 @@ begin-module usb-ncm-net
   \ The zeptoIP interface, for tools to send and listen on
   variable my-interface
 
+  \ Whether the interface has been built since the last reboot
+  variable net-up?
+
+  \ net-up? is RAM, which a warm reboot leaves alone, so clear it both at
+  \ load and on every reboot after that
+  : init-net-up-flag ( -- ) false net-up? ! ;
+  initializer init-net-up-flag
+  init-net-up-flag
+
+  \ Raised when the interface has already been built.  Building it again
+  \ calls init-object on it, which resets its endpoint array: any server
+  \ task still waiting on an endpoint is left holding one that no longer
+  \ exists, and the endpoints it had look free while nothing listens on
+  \ them.  Refusing is better than failing quietly an hour later.
+  : x-usb-ncm-net-already-up ( -- )
+    ." USB NCM network already up; reboot to rebuild it" cr
+  ;
+
   \ Wait until the host brings the link up, which it does by selecting the
   \ data interface's second alternate setting
   : wait-for-link ( -- )
@@ -79,20 +97,23 @@ begin-module usb-ncm-net
     cr
   ;
 
-  \ Report the state of the link itself
+  \ Report the state of the link itself.  Both MAC addresses come from
+  \ usb-ncm-frame-status, the device's and the host's being different.
   : print-link-status ( -- )
-    cr ." MAC address: " ncm-mac-string count type
-    cr ncm-status
+    cr ." network up: " net-up? @ if ." yes" else ." no" then cr
+    ncm-status
     usb-ncm-frame-status
   ;
 
   \ Build the interface and start the stack's processes, without taking an
   \ address
   : init-usb-ncm-net ( -- )
+    net-up? @ triggers x-usb-ncm-net-already-up
     <simple-usb-ncm-net-ipv4> my-usb-ncm-net init-object
     my-usb-ncm-net net-interface@ my-interface !
     my-usb-ncm-net init-net
     my-usb-ncm-net run-net-process
+    true net-up? !
   ;
 
   \ Bring the interface up with addresses set by hand

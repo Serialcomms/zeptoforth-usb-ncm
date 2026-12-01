@@ -75,6 +75,23 @@ Hold BOOTSEL while connecting the board, then copy the UF2 to the mass
 storage volume that appears. The board restarts into the bare kernel with
 its console on UART.
 
+It has to be the kernel image and nothing else. A `zeptoforth_full`,
+`zeptoforth_full_usb` or similarly named release image already has the
+Forth layer compiled into it, and the setup files rebuild that layer from
+scratch and so expect nothing underneath but the kernel. Loading one over
+an image that already has a Forth layer fails early, while compiling
+`basic.fs`, with:
+
+```
+error ... loop variable not found
+```
+
+because `value.fs` replaces the kernel's `do`, `?do`, `loop`, `+loop`, `i`
+and `j` with versions that keep the loop counter in the locals buffer, and
+`basic.fs` has to be compiled against the kernel's. Reflash the kernel and
+load again. Re-running a setup file on a board that has already had one
+loaded fails the same way, for the same reason.
+
 Confirm there is a prompt on the serial adapter at 115200 before going on.
 
 ## 3. Load the Forth layer

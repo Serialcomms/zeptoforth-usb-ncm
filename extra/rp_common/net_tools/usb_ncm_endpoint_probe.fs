@@ -44,6 +44,7 @@ begin-module usb-ncm-probe
 
   net import
   net-misc import
+  net-consts import
   net-config import
   usb-ncm-net import
 

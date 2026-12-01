@@ -60,14 +60,33 @@ Use `rp2350`: two cores, and not the 16 MiB variant.
 
 ## 1. Build the kernel
 
+On Ubuntu the toolchain is:
+
+```
+sudo apt install binutils-arm-none-eabi make python3 python3-venv
+```
+
+Binutils is the whole of it. The root `Makefile` exports `arm-none-eabi-as`,
+`arm-none-eabi-ld`, `arm-none-eabi-objcopy` and `arm-none-eabi-objdump`, and
+the kernel is assembly, so no C compiler is involved.
+`gcc-arm-none-eabi` will do instead, since it brings binutils with it.
+python3 is wanted for `make_uf2.py`, and the venv module because the
+scripts under `utils` create one.
+
 ```
 make rp2350
 ```
 
-The result is `src/rp2350/obj/zeptoforth.rp2350.uf2`. This needs
-`arm-none-eabi-as`, `arm-none-eabi-ld`, `arm-none-eabi-objcopy` and
-python3. The kernel is assembly only and does not contain the USB stack, so
-a change to the Forth layer does not change it.
+The result is `obj/zeptoforth.rp2350.uf2`, at the top of the tree rather
+than under `src/rp2350`: `src/rp2350/Makefile` sets `BASEDIR=../..` and puts
+its output directory below that.
+
+The kernel does not contain the USB stack, so a change to the Forth layer
+does not change it. A prebuilt kernel of another version may still serve:
+compare the `.s` sources of its tag against the tree being loaded, and if
+they are identical the image is the one this tree would build. That is true
+of 1.17.2.2 against the current tree, whose only difference is three lines
+of `basic.fs`.
 
 ## 2. Flash the kernel
 

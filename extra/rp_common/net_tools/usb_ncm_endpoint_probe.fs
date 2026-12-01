@@ -53,6 +53,7 @@ begin-module usb-ncm-probe
   net-misc import
   net-consts import
   net-config import
+  net-ipv4 import
   usb-ncm-net import
 
   begin-module usb-ncm-probe-internal
@@ -111,6 +112,39 @@ begin-module usb-ncm-probe
     release-held-endpoints
     cr ." free listen endpoints: " free .
     ." of " max-endpoints . cr
+  ;
+
+  \ The interface's endpoint array, which find-listen-ipv4-endpoint walks
+  : endpoint-at { index -- endpoint }
+    my-interface @ intf-endpoints <ipv4-endpoint> class-size index * +
+  ;
+
+  \ Report one endpoint.  try-ipv4-accept-endpoint takes a SYN only when
+  \ the state is TCP_LISTEN or TCP_SYN_RECEIVED and the port matches, so
+  \ those two fields are what decide whether a server is reachable.
+  : print-endpoint { index -- }
+    index endpoint-at { endpoint }
+    ." endpoint " index .
+    ." state " endpoint endpoint-tcp-state@ .
+    ." port " endpoint endpoint-local-port@ .
+    ." raw " endpoint endpoint-state @ h.8
+    cr
+  ;
+
+  \ Name the states worth recognising in the dump
+  : print-state-key ( -- )
+    ." states: " TCP_CLOSED . ." closed  "
+    TCP_LISTEN . ." listen  "
+    TCP_SYN_RECEIVED . ." syn-received  "
+    TCP_ESTABLISHED . ." established" cr
+  ;
+
+  \ Report every endpoint in the interface
+  : dump-endpoints ( -- )
+    check-net-up
+    cr
+    max-endpoints 0 ?do i print-endpoint loop
+    print-state-key
   ;
 
   \ Listen on a port and leave it listening

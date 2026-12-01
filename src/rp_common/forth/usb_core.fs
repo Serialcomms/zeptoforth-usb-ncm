@@ -362,19 +362,19 @@ begin-module usb-core
   variable usb-config-descriptor
   variable usb-config-descriptor-size
 
-  \ Table of xts, each returning a counted string, for string descriptor
-  \ indices 1 upwards.  Index 0 is always the language ID descriptor.
-  variable usb-string-xts
-  variable usb-string-xt-count
+  \ A word the device definition supplies, mapping a string descriptor
+  \ index of 1 or more to an xt returning that string, or to zero where
+  \ there is no such string: ( index -- xt | 0 ).  Index 0 is always the
+  \ language ID descriptor, which this file answers itself.
+  variable usb-string-lookup
 
   \ Install the descriptor set for this composite device
   : usb-descriptors!
-    { device config config-size strings string-count -- }
+    { device config config-size lookup -- }
     device usb-device-descriptor !
     config usb-config-descriptor !
     config-size usb-config-descriptor-size !
-    strings usb-string-xts !
-    string-count usb-string-xt-count !
+    lookup usb-string-lookup !
   ;
 
   \ USB Language String Descriptor
@@ -676,13 +676,12 @@ begin-module usb-core
     unicode-buffer usb-send-descriptor
   ;
 
-  \ Look up a registered string descriptor by index, 1 upwards
+  \ Ask the device definition for the string at an index of 1 or more
   : usb-string-xt@ { index -- xt | 0 }
-    index usb-string-xt-count @ <= if
-      index 1 - cells usb-string-xts @ + @
-    else
-      0
-    then
+    0 { xt }
+    usb-string-lookup @ { lookup }
+    lookup if index lookup execute to xt then
+    xt
   ;
 
   \ Send requested string descriptor to host

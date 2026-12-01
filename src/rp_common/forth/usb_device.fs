@@ -101,20 +101,26 @@ begin-module usb-device
   : usb-string-1 ( -- addr ) c" zeptoforth" ;
   : usb-string-2 ( -- addr ) c" zeptoforth CDC Console" ;
 
-  \ String descriptor indices 1 upwards; index 0 is the language ID, which
-  \ the core supplies.  usb-string-3 is the serial number the core
-  \ generates from the board's unique ID, and ncm-mac-string is the MAC
-  \ address the NCM Ethernet functional descriptor points at.
-  create usb-string-table
-  ' usb-string-1 ,
-  ' usb-string-2 ,
-  ' usb-string-3 ,
+  \ The index the NCM Ethernet functional descriptor points at for the MAC
+  \ address, after the manufacturer, product and serial number
+  4 constant ncm-mac-string-index
 
-  \ The next entry's index, which the NCM descriptors need
-  here usb-string-table - cell / 1+ constant ncm-mac-string-index
-  usb-ncm? [if] ' ncm-mac-string , [then]
-
-  here usb-string-table - cell / constant usb-string-table-count
+  \ The string at each index of 1 or more, or zero where there is none.
+  \ Index 0 is the language ID, which the core answers itself.
+  \ usb-string-3 is the serial number the core generates from the board's
+  \ unique ID, and ncm-mac-string is the MAC address.
+  : device-string-xt@ { index -- xt | 0 }
+    0 { xt }
+    index case
+      1 of ['] usb-string-1 to xt endof
+      2 of ['] usb-string-2 to xt endof
+      3 of ['] usb-string-3 to xt endof
+      [ usb-ncm? ] [if]
+        ncm-mac-string-index of ['] ncm-mac-string to xt endof
+      [then]
+    endcase
+    xt
+  ;
 
   \ ------------------------------------------------------------------
   \ Device descriptor
@@ -180,7 +186,7 @@ begin-module usb-device
     [ usb-msc? ] [if] msc-first-interface register-msc-class [then]
     [ usb-ncm? ] [if] ncm-first-interface register-ncm-class [then]
     device-data config-data config-data-size
-    usb-string-table usb-string-table-count usb-descriptors!
+    ['] device-string-xt@ usb-descriptors!
     init-usb-core
   ;
 

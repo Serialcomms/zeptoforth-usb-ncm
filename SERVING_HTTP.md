@@ -142,11 +142,19 @@ documentation, and makes a far better exercise of the server than one
 generated page: 101 HTML files, 8 scripts, 4 stylesheets, 5 images, nested
 three deep, with 41 names too long for 8.3.
 
-Served from the board's own flash, through `block.fs` and FAT32:
+Served from the board's own flash, through `block.fs` and FAT32. On a
+16 MiB board the whole tree fits, so build for that platform:
+
+```
+make rp2350_16mib
+```
+
+which lands `obj/zeptoforth.rp2350_16mib.uf2` at the top of the tree, then
+after flashing the kernel:
 
 ```
 utils/codeload3.sh -B 115200 -p /dev/ttyUSB0 serial \
-    src/rp2350/forth/setup_full_usb_ncm_msc.fs
+    src/rp2350_16mib/forth/setup_full_usb_ncm_msc.fs
 ```
 
 That build has all three USB classes, so the same block store the file
@@ -162,7 +170,7 @@ after loading `extra/rp_common/usb_ncm_files_ipv4_all.fs`. The site is then
 at `http://<address>/`, with directory listings where there is no
 `index.html`.
 
-### It will not all fit on a 4 MiB board
+### How much fits
 
 `block.fs` takes the flash above `QUADSPI_Hidden_Size`, in 64 KiB sectors
 of 63 usable 1 KiB blocks, one block per sector going to the sector map:
@@ -174,14 +182,16 @@ of 63 usable 1 KiB blocks, one block per sector going to the sector map:
 
 The servable tree is **3.09 MiB**, excluding `.doctrees` (5.6 MiB of Sphinx
 build cache) and `_sources` (844 KiB of reStructuredText), neither of which
-a browser needs. So a 4 MiB board such as a Tiny 2350 holds roughly
-two-thirds of it, and a 16 MiB board holds all of it with room to spare.
+a browser needs. On a 16 MiB board that leaves over 10 MiB spare, so copy
+the tree as it stands; `_sources` would fit too if the `show source` links
+are wanted.
 
-To trim for a 4 MiB board, `words/` is 1.97 MiB across 72 files and is the
-only directory worth cutting into; everything else together —
-`index.html`, `genindex.html`, `_static/`, `extra/`, `other/` — is about
-0.9 MiB. Dropping `searchindex.js` (197 KiB) and `search.html` costs only
-the search page, which is client-side and would otherwise work.
+A 4 MiB board holds roughly two-thirds of it. To trim for one, `words/` is
+1.97 MiB across 72 files and is the only directory worth cutting into;
+everything else together — `index.html`, `genindex.html`, `_static/`,
+`extra/`, `other/` — is about 0.9 MiB. Dropping `searchindex.js` (197 KiB)
+and `search.html` costs only the search page, which is client-side and
+would otherwise work.
 
 ### Two changes this needed
 

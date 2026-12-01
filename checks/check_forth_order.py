@@ -37,6 +37,9 @@ FILES = [
     "extra/rp_common/net_tools/http_server.fs",
     "extra/rp_common/net_tools/http_server_time.fs",
     "extra/rp_common/net_tools/usb_ncm_http_ipv4.fs",
+    # the file-server chain, loaded instead of usb_ncm_http_ipv4.fs
+    "extra/rp_common/net_tools/http_server_files.fs",
+    "extra/rp_common/net_tools/usb_ncm_files_ipv4.fs",
 ]
 
 # Definition forms, as ( regex, group holding the defined name )

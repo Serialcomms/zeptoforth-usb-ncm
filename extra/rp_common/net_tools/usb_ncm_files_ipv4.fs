@@ -1,0 +1,103 @@
+\ Copyright (c) 2026 Serialcomms (GitHub)
+\
+\ Permission is hereby granted, free of charge, to any person obtaining a copy
+\ of this software and associated documentation files (the "Software"), to deal
+\ in the Software without restriction, including without limitation the rights
+\ to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+\ copies of the Software, and to permit persons to whom the Software is
+\ furnished to do so, subject to the following conditions:
+\
+\ The above copyright notice and this permission notice shall be included in
+\ all copies or substantial portions of the Software.
+\
+\ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+\ IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+\ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+\ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+\ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+\ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+\ SOFTWARE.
+
+\ Serve files from the board's own flash over the USB CDC-NCM link.
+\
+\ net_tools/http_server_files.fs serves a FAT32 filesystem, and
+\ simple_blocks_fat32.fs builds one on the block store that block.fs keeps
+\ in the flash above the image.  The same block store is what mass storage
+\ exposes, so with a build that has both MSC and NCM the host can mount the
+\ board as a drive, copy a site onto it, and then fetch it over the network
+\ interface.
+\
+\ The filesystem must already hold an MBR with a FAT32 partition in slot 0,
+\ which is what a host gets by formatting the drive mass storage presents.
+\ init-file-server reads that partition, so format and populate the drive
+\ first, and eject it before serving: nothing arbitrates between the host
+\ writing blocks and this reading them.
+\
+\ After bringing the link up with usb-ncm-net::init-static-ipv4 or
+\ usb-ncm-net::init-dhcp-ipv4:
+\
+\   usb-ncm-files::start-file-server
+\
+\ Then from the host, against the address the board reported:
+\
+\   http://<address>/
+\
+\ A directory without an index is listed, and a request for a directory
+\ without its trailing slash is answered with a 301 to the slashed form.
+
+begin-module usb-ncm-files
+
+  oo import
+  net-http import
+  net-http-files import
+  simple-blocks-fat32 import
+  usb-ncm-net import
+
+  begin-module usb-ncm-files-internal
+
+    \ The port served
+    80 constant server-port
+
+    \ Where in the filesystem the served tree starts
+    : site-base ( -- D: path ) s" /" ;
+
+    \ The URI prefix it is served under
+    : site-uri ( -- D: uri ) s" /" ;
+
+    \ The filesystem, built over the flash block store
+    <simple-blocks-fat32-fs> class-size buffer: the-fs
+
+    \ Whether it has been built.  This is RAM, which a warm reboot leaves
+    \ alone, so it is cleared at load and on every reboot after that.
+    variable fs-built?
+
+  end-module> import
+
+  : init-fs-built-flag ( -- ) false fs-built? ! ;
+  initializer init-fs-built-flag
+  init-fs-built-flag
+
+  \ Raised when the filesystem has already been built.  Building it again
+  \ would leave the file server holding directory and file objects from the
+  \ old one.
+  : x-usb-ncm-fs-already-built ( -- )
+    ." filesystem already built; reboot to rebuild it" cr
+  ;
+
+  \ Build the filesystem over the block store.  This reads the MBR and the
+  \ FAT32 partition in slot 0, so it raises if the drive is unformatted.
+  : init-fs ( -- )
+    fs-built? @ triggers x-usb-ncm-fs-already-built
+    <simple-blocks-fat32-fs> the-fs init-object
+    true fs-built? !
+  ;
+
+  \ Serve the filesystem on the NCM interface
+  : start-file-server ( -- )
+    init-fs
+    site-base the-fs site-uri init-files
+    server-port my-interface @ start-server
+    cr ." file server listening on port " server-port . cr
+  ;
+
+end-module

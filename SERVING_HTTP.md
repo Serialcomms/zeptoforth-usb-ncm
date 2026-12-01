@@ -135,6 +135,79 @@ Other handlers in `net_tools/`, all registered the same way:
 `http_server_led.fs` is the only one of these that is device-specific. The
 others have no dependency on the frame device.
 
+## Serving the documentation tree
+
+`html/` in this repository is the Sphinx build of the zeptoforth
+documentation, and makes a far better exercise of the server than one
+generated page: 101 HTML files, 8 scripts, 4 stylesheets, 5 images, nested
+three deep, with 41 names too long for 8.3.
+
+Served from the board's own flash, through `block.fs` and FAT32:
+
+```
+utils/codeload3.sh -B 115200 -p /dev/ttyUSB0 serial \
+    src/rp2350/forth/setup_full_usb_ncm_msc.fs
+```
+
+That build has all three USB classes, so the same block store the file
+server reads is the drive mass storage presents. Format and populate it
+from the host, eject it, then:
+
+```forth
+usb-ncm-net::init-dhcp-ipv4
+usb-ncm-files::start-file-server
+```
+
+after loading `extra/rp_common/usb_ncm_files_ipv4_all.fs`. The site is then
+at `http://<address>/`, with directory listings where there is no
+`index.html`.
+
+### It will not all fit on a 4 MiB board
+
+`block.fs` takes the flash above `QUADSPI_Hidden_Size`, in 64 KiB sectors
+of 63 usable 1 KiB blocks, one block per sector going to the sector map:
+
+| Build | Flash | Block store | Blocks | Usable |
+| --- | --- | --- | --- | --- |
+| `rp2350` | 4 MiB | 2 MiB | 2016 | 1.97 MiB |
+| `rp2350_16mib` | 16 MiB | 14 MiB | 14112 | 13.8 MiB |
+
+The servable tree is **3.09 MiB**, excluding `.doctrees` (5.6 MiB of Sphinx
+build cache) and `_sources` (844 KiB of reStructuredText), neither of which
+a browser needs. So a 4 MiB board such as a Tiny 2350 holds roughly
+two-thirds of it, and a 16 MiB board holds all of it with room to spare.
+
+To trim for a 4 MiB board, `words/` is 1.97 MiB across 72 files and is the
+only directory worth cutting into; everything else together —
+`index.html`, `genindex.html`, `_static/`, `extra/`, `other/` — is about
+0.9 MiB. Dropping `searchindex.js` (197 KiB) and `search.html` costs only
+the search page, which is client-side and would otherwise work.
+
+### Two changes this needed
+
+`http_server_files.fs` served every file as `s" text/text"`, which is not a
+registered media type. A browser refuses a stylesheet or a script that does
+not arrive as `text/css` or a JavaScript type, so the site rendered
+unstyled with broken images. It now maps the extension to a content type
+and falls back to `application/octet-stream`.
+
+`max-file-name-len` was 12, which is 8.3. `fat32.fs` supports long names —
+the 12 was only the buffer the directory lister reads into — so it is now
+64. Below that, 41 of the files in this tree would have listed truncated.
+
+### Watch for
+
+Nothing arbitrates between the host writing blocks over mass storage and
+the file server reading them. Eject the drive on the host before serving.
+
+`block.fs` has a 1 KiB block size, which mass storage reports as the
+logical block size. That is legal but unusual; whether a given host is
+happy formatting and mounting it is worth establishing before copying 3 MiB
+onto it.
+
+`init-fs` reads the MBR and the FAT32 partition in slot 0, so it raises on
+an unformatted drive rather than reporting anything friendlier.
+
 ## Limits worth knowing
 
 Three concurrent connections, as above. A fourth is not queued: with all

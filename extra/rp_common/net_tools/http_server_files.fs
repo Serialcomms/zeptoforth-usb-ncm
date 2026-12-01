@@ -96,7 +96,10 @@ begin-module net-http-files
   path-buf-size buffer: path-buf
   0 value path-buf-bytes
 
-  12 constant max-file-name-len
+  \ Long enough for the long file names fat32.fs supports, rather than the
+  \ 8.3 a short name fits in.  A directory holding longer names than this
+  \ lists them truncated.
+  64 constant max-file-name-len
   max-file-name-len buffer: file-name-buf
 
   <fat32-dir> class-size buffer: parent-dir
@@ -181,8 +184,51 @@ begin-module net-http-files
     ." </html>" cr
   ;
 
+  \ The offset just past the last dot in a path, or zero where the path has
+  \ no extension.  A dot in a directory name does not count, so the scan
+  \ forgets what it has seen at each separator.
+  : extension-offset { addr bytes -- offset }
+    0 { offset }
+    bytes 0 ?do
+      addr i + c@ { char }
+      char [char] . = if i 1+ to offset then
+      char [char] / = if 0 to offset then
+    loop
+    offset
+  ;
+
+  \ The extension of a path without its dot, or zero bytes where it has none
+  : path-extension { addr bytes -- ext-addr ext-bytes }
+    addr bytes extension-offset { offset }
+    offset if addr offset + bytes offset - else addr 0 then
+  ;
+
+  \ The content type to serve a path as, by its extension.  A browser will
+  \ refuse a stylesheet or a script served as anything else, so a file
+  \ server that does not do this can only serve plain documents.  Anything
+  \ unrecognised is application/octet-stream, which a browser offers to
+  \ save rather than misinterpret.
+  : content-type-for { addr bytes -- D: content-type }
+    addr bytes path-extension { D: ext }
+    ext s" html" equal-case-strings? if s" text/html" exit then
+    ext s" htm"  equal-case-strings? if s" text/html" exit then
+    ext s" css"  equal-case-strings? if s" text/css" exit then
+    ext s" js"   equal-case-strings? if s" text/javascript" exit then
+    ext s" json" equal-case-strings? if s" application/json" exit then
+    ext s" txt"  equal-case-strings? if s" text/plain" exit then
+    ext s" xml"  equal-case-strings? if s" text/xml" exit then
+    ext s" svg"  equal-case-strings? if s" image/svg+xml" exit then
+    ext s" png"  equal-case-strings? if s" image/png" exit then
+    ext s" gif"  equal-case-strings? if s" image/gif" exit then
+    ext s" jpg"  equal-case-strings? if s" image/jpeg" exit then
+    ext s" jpeg" equal-case-strings? if s" image/jpeg" exit then
+    ext s" ico"  equal-case-strings? if s" image/vnd.microsoft.icon" exit then
+    ext s" pdf"  equal-case-strings? if s" application/pdf" exit then
+    s" application/octet-stream"
+  ;
+
   : serve-file ( file -- )
-    s" text/text" http-ok.
+    path-buf path-buf-bytes content-type-for http-ok.
     http-method@ method-head = if drop exit then
     [: { file }
       begin

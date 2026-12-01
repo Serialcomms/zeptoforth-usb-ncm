@@ -170,12 +170,15 @@ begin-module usb-device
   \ Bring-up
   \ ------------------------------------------------------------------
 
-  \ Register this device's class drivers and descriptors, then start USB
+  \ Register this device's class drivers and descriptors, then start USB.
+  \ The selection constants are bracketed so that they are executed while
+  \ this is being compiled: inside a definition a constant is compiled
+  \ rather than run, and [if] takes its flag as it is compiled.
   : init-usb ( -- )
     init-usb-class-registry
-    usb-cdc? [if] cdc-first-interface register-cdc-class [then]
-    usb-msc? [if] msc-first-interface register-msc-class [then]
-    usb-ncm? [if] ncm-first-interface register-ncm-class [then]
+    [ usb-cdc? ] [if] cdc-first-interface register-cdc-class [then]
+    [ usb-msc? ] [if] msc-first-interface register-msc-class [then]
+    [ usb-ncm? ] [if] ncm-first-interface register-ncm-class [then]
     device-data config-data config-data-size
     usb-string-table usb-string-table-count usb-descriptors!
     init-usb-core

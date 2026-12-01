@@ -9,6 +9,36 @@ each stage.
 For the network side once the link is up, see the USB NCM section of
 `BUILDING_AND_USING_ZEPTOIP.md`.
 
+## Selecting USB classes
+
+`usb_device.fs` is the only file that knows which classes a build presents.
+A setup file selects them by defining any of `usb-cdc?`, `usb-msc?` and
+`usb-ncm?` before including it; whatever is left undefined takes the
+default, which is the console and mass storage. Interface numbers are
+allocated in order to the classes present, so leaving one out renumbers
+those after it rather than leaving a gap, and the configuration descriptor
+is assembled from the fragments of the classes present.
+
+Every class file is loaded whichever classes are selected, because
+`#include` is resolved by the loader rather than by Forth and so cannot be
+made conditional. An unselected class costs its code in flash but registers
+nothing: no interface, no endpoints, no task.
+
+The setup files are:
+
+| Setup file | Console | Classes | Config descriptor |
+| --- | --- | --- | --- |
+| `setup_full_ncm_only.fs` | serial | NCM | 94 bytes, 2 interfaces |
+| `setup_full_usb_ncm.fs` | USB | console, NCM | 160 bytes, 4 interfaces |
+| `setup_full_usb.fs` | USB | console, mass storage | 98 bytes, 3 interfaces |
+| `setup_full_msc_only.fs` | serial | console, mass storage | 98 bytes, 3 interfaces |
+
+Start with `setup_full_ncm_only.fs`. One function, two interfaces and three
+endpoints is the least there is to go wrong with, the console stays on the
+line it was loaded over, and there is no empty drive for the host to poll.
+Add the USB console with `setup_full_usb_ncm.fs` once the link works, and
+mass storage after that by setting `usb-msc?` true as well.
+
 ## A serial adapter is required
 
 The kernel console is UART0 at 115200 baud on GP0 (TX) and GP1 (RX):
@@ -16,9 +46,9 @@ The kernel console is UART0 at 115200 baud on GP0 (TX) and GP1 (RX):
 leaves only GP0 and GP1 off SIO function. The USB console does not exist
 until the Forth layer has been loaded, so the load itself goes over UART.
 
-The adapter is also the way back in when the USB stack is the thing under
-test. `serial-console` and `usb-console` switch the console between the two
-once both exist.
+For an NCM-only build the console stays there, which is the point: what is
+under test cannot take the console down with it. On a build that has both,
+`serial-console` and `usb-console` switch between them.
 
 ## Choice of platform
 
@@ -50,11 +80,13 @@ Confirm there is a prompt on the serial adapter at 115200 before going on.
 ## 3. Load the Forth layer
 
 ```
-utils/codeload3.sh -B 115200 -p /dev/ttyUSB0 serial src/rp2350/forth/setup_full_usb.fs
+utils/codeload3.sh -B 115200 -p /dev/ttyUSB0 serial src/rp2350/forth/setup_full_ncm_only.fs
 ```
 
 This compiles 57 files to flash and takes several minutes. `codeload3.sh`
-creates its own python virtual environment on first run.
+creates its own python virtual environment on first run. Substitute another
+setup file from the table above for a different set of classes; they all
+load the same files and differ only in the selection constants.
 
 This stage is where the USB stack is compiled, so it is where a fault in it
 appears. The console output names the file being included when it throws:
@@ -65,10 +97,7 @@ appears. The console output names the file being included when it throws:
 | `usb_class_cdc.fs` | the console |
 | `usb_class_msc.fs` | mass storage |
 | `usb_class_ncm.fs` | NCM |
-| `usb_device.fs` | interface numbering and the descriptor set |
-
-For `setup_full_msc_only.fs`, substitute it above; it loads the same USB
-files and differs only in whether the console is on USB.
+| `usb_device.fs` | class selection, interface numbering, descriptor set |
 
 ## 4. Reboot and check the device
 
@@ -77,12 +106,14 @@ reboot
 usb-class-ncm::ncm-status
 ```
 
-The console moves to USB on reboot. `ncm-status` reporting `link up: no` is
-correct at this stage: whether the data interface is active is the host's
-decision, taken when it selects alternate setting 1. What is worth checking
-here is that the MAC address derived from the board's unique ID is a
-sensible locally administered unicast address, and that the counters are
-zero.
+On an NCM-only build the console stays on the serial line, so the prompt
+comes back where it was.
+
+`ncm-status` reporting `link up: no` is correct at this stage: whether the
+data interface is active is the host's decision, taken when it selects
+alternate setting 1. What is worth checking here is that the MAC address
+derived from the board's unique ID is a sensible locally administered
+unicast address, and that the counters are zero.
 
 ## 5. Check what the host made of it
 
@@ -94,16 +125,17 @@ lsusb -v -d 0912:cccc
 ip link
 ```
 
-Three functions should enumerate, `cdc_ncm` should bind to the third, and a
-new interface should appear. `ncm-status` on the board should then report
-`link up: yes`.
+On an NCM-only build one function should enumerate, `cdc_ncm` should bind to
+it, and a new interface should appear. `ncm-status` on the board should then
+report `link up: yes`.
 
 Linux is the better host to start with. `dmesg` says plainly what was made
-of the descriptors, and there is no cached driver binding in the way. A
-Windows machine that has already seen this VID and PID as a device with
-three interfaces may hold a binding that stops the NCM function attaching;
-if that happens, either remove the device in Device Manager with hidden
-devices shown, or give the NCM build its own product ID.
+of the descriptors, and there is no cached driver binding in the way. Each
+class selection presents a different interface layout under the same vendor
+and product ID, so a Windows machine that has already seen one of them may
+hold a binding that stops a later one attaching; if that happens, either
+remove the device in Device Manager with hidden devices shown, or give the
+build its own product ID.
 
 If the function does not bind, `lsusb -v` output is the place to look, as
 it shows what the host parsed rather than what was intended.
@@ -164,5 +196,5 @@ Once a build is working, dumping it to a flashable image avoids repeating
 steps 2 and 3:
 
 ```
-utils/make_uf2_image.sh <version> rp2350 /dev/ttyUSB0 full_usb
+utils/make_uf2_image.sh <version> rp2350 /dev/ttyUSB0 full_ncm_only
 ```

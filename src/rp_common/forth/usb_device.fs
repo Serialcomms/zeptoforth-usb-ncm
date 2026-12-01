@@ -21,16 +21,55 @@
 \ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 \ SOFTWARE.
 
-\ The composite USB device zeptoforth presents: a CDC/ACM console, a mass
-\ storage interface and a CDC-NCM network interface.
+\ The composite USB device this build presents.
 \
-\ This is the only file that knows which classes are present.  It allocates
-\ interface numbers and string descriptor indices, assembles the
-\ configuration descriptor from each class's own descriptor fragment, and
-\ registers the class drivers with the core.  Endpoint numbers are chosen by
-\ the class files themselves.
+\ This is the only file that knows which classes are present.  A setup file
+\ selects them by defining any of usb-cdc?, usb-msc? and usb-ncm? before
+\ including this file; whatever it leaves undefined takes the default
+\ below, which is the console and mass storage, as the builds have always
+\ been. For example, for a network interface and nothing else:
+\
+\   false constant usb-console?
+\   false constant usb-cdc?
+\   false constant usb-msc?
+\   true  constant usb-ncm?
+\
+\ Interface numbers are allocated here, in order, to the classes that are
+\ present, so leaving one out renumbers those after it rather than leaving
+\ a gap. The configuration descriptor is assembled from each present
+\ class's own descriptor fragment. Endpoint numbers are chosen by the class
+\ files themselves, and a class that is not registered claims none.
+\
+\ Every class file is loaded whichever classes are selected, because
+\ #include is resolved by the loader rather than by Forth and so cannot be
+\ made conditional. An unselected class therefore costs its code in flash
+\ but registers nothing: no interface, no endpoints, no task, nothing run.
 \
 \ Requires usb_core.fs and the class files it names below.
+
+\ ------------------------------------------------------------------
+\ Class selection
+\ ------------------------------------------------------------------
+
+defined? usb-cdc? not [if] true  constant usb-cdc? [then]
+defined? usb-msc? not [if] true  constant usb-msc? [then]
+defined? usb-ncm? not [if] false constant usb-ncm? [then]
+
+0
+
+usb-console? usb-cdc? not and [if]
+  ." 'usb-cdc?' must be true to carry a USB console" cr
+  1+
+[then]
+
+usb-cdc? usb-msc? or usb-ncm? or not [if]
+  ." at least one USB class must be selected" cr
+  1+
+[then]
+
+0> [if]
+  usb-class-selection-invalid
+[then]
 
 begin-module usb-device
 
@@ -44,11 +83,16 @@ begin-module usb-device
   \ Interface numbering
   \ ------------------------------------------------------------------
 
-  \ The console keeps interfaces 0 and 1; anything added goes after it.
+  \ Each class takes its interfaces after the one before it, and a class
+  \ that is absent takes none, so its first-interface constant lands on the
+  \ next class's and goes unused.
   0 constant cdc-first-interface
-  cdc-first-interface cdc-interface-count + constant msc-first-interface
-  msc-first-interface msc-interface-count + constant ncm-first-interface
-  ncm-first-interface ncm-interface-count + constant usb-interface-count
+  cdc-first-interface usb-cdc? [if] cdc-interface-count [else] 0 [then] +
+    constant msc-first-interface
+  msc-first-interface usb-msc? [if] msc-interface-count [else] 0 [then] +
+    constant ncm-first-interface
+  ncm-first-interface usb-ncm? [if] ncm-interface-count [else] 0 [then] +
+    constant usb-interface-count
 
   \ ------------------------------------------------------------------
   \ String descriptors
@@ -68,7 +112,7 @@ begin-module usb-device
 
   \ The next entry's index, which the NCM descriptors need
   here usb-string-table - cell / 1+ constant ncm-mac-string-index
-  ' ncm-mac-string ,
+  usb-ncm? [if] ' ncm-mac-string , [then]
 
   here usb-string-table - cell / constant usb-string-table-count
 
@@ -108,15 +152,16 @@ begin-module usb-device
   \ Configuration descriptor
   \ ------------------------------------------------------------------
 
-  \ The configuration descriptor header, followed by each class's own
-  \ interface and endpoint descriptors in interface number order.
+  \ The configuration descriptor header, followed by each present class's
+  \ own interface and endpoint descriptors in interface number order.
   create config-data
   \ Configuration Descriptor: wTotalLength is patched in below
   USB_DT_CONFIG :desc 2 allot usb-interface-count c, $01 c, $00 c,
     $80 c, $FA c, ;desc
-  cdc-first-interface cdc-config-descriptors
-  msc-first-interface msc-config-descriptors
-  ncm-first-interface ncm-mac-string-index ncm-config-descriptors
+  usb-cdc? [if] cdc-first-interface cdc-config-descriptors [then]
+  usb-msc? [if] msc-first-interface msc-config-descriptors [then]
+  usb-ncm? [if] ncm-first-interface ncm-mac-string-index
+    ncm-config-descriptors [then]
 
   here config-data - cell align, constant config-data-size
   config-data-size config-data 2 + hcurrent!
@@ -128,9 +173,9 @@ begin-module usb-device
   \ Register this device's class drivers and descriptors, then start USB
   : init-usb ( -- )
     init-usb-class-registry
-    cdc-first-interface register-cdc-class
-    msc-first-interface register-msc-class
-    ncm-first-interface register-ncm-class
+    usb-cdc? [if] cdc-first-interface register-cdc-class [then]
+    usb-msc? [if] msc-first-interface register-msc-class [then]
+    usb-ncm? [if] ncm-first-interface register-ncm-class [then]
     device-data config-data config-data-size
     usb-string-table usb-string-table-count usb-descriptors!
     init-usb-core

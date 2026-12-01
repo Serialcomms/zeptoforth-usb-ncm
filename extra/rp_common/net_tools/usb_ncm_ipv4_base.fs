@@ -19,9 +19,18 @@
 \ SOFTWARE.
 
 \ Bring zeptoIPv4 up over the USB CDC-NCM link.  This is the counterpart of
-\ net_tools/pico_w_ipv4_base.fs, and exposes the same two names, my-interface
-\ and the net object, so a tool written against that one needs only its
-\ imports changed.
+\ net_tools/pico_w_ipv4_base_no_handler.fs, and exposes the same two names,
+\ my-interface and the net object, so a tool written against the pico_w
+\ files needs only its imports changed.
+\
+\ init-usb-ncm-net builds the interface without the endpoint process, which
+\ is what net-http needs: its server tasks wait on endpoints themselves,
+\ and the endpoint process would take ready endpoints off the queue before
+\ they ever saw them.  Code that registers an endpoint handler instead
+\ wants init-usb-ncm-net-with-handler, which is the equivalent of
+\ pico_w_ipv4_base.fs, followed by set-static-ipv4 or discover-dhcp-ipv4 to
+\ take an address.  init-static-ipv4 and init-dhcp-ipv4 below are those two
+\ pairs for the no-handler case, which is the one this fork has tested.
 \
 \ Load extra/rp_common/usb_ncm_net_ipv4_all.fs first, then one of:
 \
@@ -135,9 +144,8 @@ begin-module usb-ncm-net
     ['] init-net init-usb-ncm-net-with
   ;
 
-  \ Bring the interface up with addresses set by hand
-  : init-static-ipv4 { ipv4 netmask gateway dns -- }
-    init-usb-ncm-net
+  \ Set addresses by hand on an interface that is already up
+  : set-static-ipv4 { ipv4 netmask gateway dns -- }
     ipv4    my-interface @ intf-ipv4-addr!
     netmask my-interface @ intf-ipv4-netmask!
     gateway my-interface @ gateway-ipv4-addr!
@@ -145,14 +153,27 @@ begin-module usb-ncm-net
     print-ipv4-config
   ;
 
-  \ Bring the interface up and ask the host for an address, which needs the
-  \ host to be running a DHCP server on this link
-  : init-dhcp-ipv4 ( -- )
-    init-usb-ncm-net
+  \ Ask the host for an address on an interface that is already up.  This
+  \ needs the host to be running a DHCP server on this link; with nothing
+  \ answering, discover-ipv4-addr takes dhcp-sema with no timeout and so
+  \ blocks here rather than failing.
+  : discover-dhcp-ipv4 ( -- )
     wait-for-link
     cr ." Discovering IPv4 address..."
     my-interface @ discover-ipv4-addr
     print-ipv4-config
+  ;
+
+  \ Bring the interface up with addresses set by hand
+  : init-static-ipv4 { ipv4 netmask gateway dns -- }
+    init-usb-ncm-net
+    ipv4 netmask gateway dns set-static-ipv4
+  ;
+
+  \ Bring the interface up and ask the host for an address
+  : init-dhcp-ipv4 ( -- )
+    init-usb-ncm-net
+    discover-dhcp-ipv4
   ;
 
 end-module

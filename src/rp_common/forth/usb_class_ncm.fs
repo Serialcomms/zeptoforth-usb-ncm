@@ -855,7 +855,7 @@ begin-module usb-class-ncm
 
   \ Report what the host has done with this interface so far
   : ncm-status ( -- )
-    ." MAC address:      " ncm-mac-string count type cr
+    ." advertised MAC:   " ncm-mac-string count type cr
     ." comm interface:   " ncm-comm-interface @ . cr
     ." data interface:   " ncm-data-interface . cr
     ." data alt setting: " ncm-data-interface usb-interface-alt@ . cr

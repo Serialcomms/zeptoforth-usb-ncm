@@ -1,9 +1,8 @@
 # Notes for upstream
 
-Two defects in zeptoIP and one in `net_tools/http_server.fs`, found while
-bringing a new `<frame-interface>` (USB CDC-NCM) up against the existing
-stack on an RP2350. All three are independent of the frame device and
-should reproduce on a Pico W.
+Three defects found while bringing a new `<frame-interface>` (USB CDC-NCM)
+up against the existing stack on an RP2350. All are independent of the
+frame device and should reproduce on a Pico W.
 
 Nothing here is changed in this fork; the files are as upstream.
 
@@ -50,19 +49,19 @@ carries ACK:
 The current construction matches neither. The other three call sites
 (`process-ipv4-syn-ack-packet`, `process-ipv4-fin-ack-packet` and
 `send-ipv4-rst-for-ack`) all pass segments that do carry ACK, so for those
-the flags are right but the sequence number should come from
-`tcp-ack-no` rather than `prandom`; a random sequence number will fail the
-peer's in-window check under RFC 5961.
+the flags are right but the sequence number should come from `tcp-ack-no`
+rather than `prandom`; a random sequence number is outside the window the
+peer will accept a reset in under RFC 5961.
 
-Both branches need the incoming flags, which are available as
-`addr tcp-flags c@` before `addr` is consumed by `tcp-seq-no @ rev`.
+Both branches need the incoming flags, available as `addr tcp-flags c@`
+before `addr` is consumed by `tcp-seq-no @ rev`. Note that `tcp.` in
+`net_misc.fs` reads these fields with `unaligned@` rather than `@`.
 
-## 2. An endpoint left in TCP_ESTABLISHED is never recovered
+## 2. A half-open connection pins an endpoint permanently
 
-`extra/rp_common/net_tools/http_server.fs`, `http-main` and
-`init-http-state`.
+`extra/rp_common/net_tools/http_server.fs`, `http-main`.
 
-`http-main` sets the wait timeout from `http-start-set?`:
+The wait is unbounded while `http-start-set?` is false:
 
 ```forth
             self http-start-set? @ if
@@ -72,27 +71,34 @@ Both branches need the incoming flags, which are available as
             then
 ```
 
-`init-http-state` clears `http-start-set?`, and it is only set once data
-has arrived. So between a completed handshake and the first byte of a
-request the wait is unbounded. A connection that establishes and then goes
-quiet — a peer that abandons it, or a lost request segment — pins its
-endpoint in `TCP_ESTABLISHED` permanently, with the server task parked in
-`wait-ready-endpoint`.
+`http-start-set?` is set the first time the task wakes with the endpoint at
+`TCP_ESTABLISHED` or `TCP_CLOSE_WAIT`, so an established connection that
+then goes quiet is bounded by `close-delay` and is reaped correctly.
+
+The window that is not bounded is `TCP_SYN_RECEIVED`.
+`find-listen-ipv4-endpoint` accepts the SYN, moves the endpoint to
+`TCP_SYN_RECEIVED` and calls `put-ready-endpoint`. The server task wakes,
+finds a state that is neither `TCP_ESTABLISHED` nor `TCP_CLOSE_WAIT`, calls
+`endpoint-done`, and — the state not being `TCP_CLOSED` — does not close
+it. `http-start-set?` is still false, so it waits again with `no-timeout`.
+A peer that sends a SYN and never completes the handshake leaves that
+endpoint in `TCP_SYN_RECEIVED` indefinitely.
+
+`try-ipv4-accept-endpoint` matches an endpoint already in
+`TCP_SYN_RECEIVED` only on the same remote address and port, so a pinned
+endpoint is not reusable by anything else.
 
 `net-config::max-endpoints` is 4 and `http-server-count` is
-`max-endpoints 1- 1 max`, so three such connections exhaust the pool. From
-then on every SYN falls through to `send-ipv4-rst-for-packet`, and with
-defect 1 above the port appears to have stopped responding. Recovery needs
-a reboot.
+`max-endpoints 1- 1 max`, so three such SYNs leave nothing listening. From
+then on every connection attempt is answered by
+`send-ipv4-rst-for-packet`, and with defect 1 above is not even reported as
+refused. Recovery needs a reboot. That is three packets from anything that
+can reach the port.
 
 The timed-out branch in `http-main` already does the right thing — it
 closes the endpoint and calls `init-http-state`, which re-listens — so a
-bounded wait for the pre-request case looks sufficient, whether that is
+bounded wait for the pre-established case looks sufficient, whether that is
 `close-delay` or a separate establishment timeout.
-
-Observed signature, with no client connected: the endpoint retransmitting
-a bare ACK every 811 ms, carrying no data, while `task::dump-tasks` shows
-the `http` tasks `indefinite`.
 
 ## 3. A failed listen is silent
 
@@ -110,5 +116,28 @@ When no endpoint is available the null is stored and the server starts
 anyway. `start-server` returns normally and reports nothing, while
 `http-main` then loops on `init-http-state` with no `pause` in that branch.
 Surfacing the failure — a raise, or a count of servers that actually got an
-endpoint — would make an exhausted pool visible at the point it happens
-rather than as unexplained resets later.
+endpoint — would make an exhausted pool visible where it happens rather
+than as unexplained resets later. With defects 1 and 2 above this is the
+difference between a diagnosable failure and a silent one.
+
+## Not a defect, but easy to fall into
+
+`http_server.fs` requires the interface to be built without the endpoint
+process, as its header says and as `pico_w_ipv4_base_no_handler.fs` does
+with `init-cyw43-net-no-handler`. Building it with `init-net` instead
+starts `<endpoint-process>`, which loops on `get-ready-endpoint` — that
+dequeues, so it takes ready endpoints before the server tasks observe
+`endpoint-enqueued?`. The connection is accepted, reaches
+`TCP_ESTABLISHED` and is never served.
+
+The symptom is indistinguishable from a hung server: `task::dump-tasks`
+shows the `http` tasks parked `indefinite`, and a capture shows the
+endpoint retransmitting a bare ACK with no data on zeptoIP's refresh
+interval. Since nothing then reaches `http-start-set?`, those endpoints
+are pinned by the same unbounded wait as defect 2, and the server goes
+dead after three attempts.
+
+This was a configuration error here, not a fault in the stack. It is
+mentioned only because the failure gives no indication of its cause, and
+anything that made the conflict visible — at `start-server`, or from the
+endpoint process — would have saved a long afternoon.

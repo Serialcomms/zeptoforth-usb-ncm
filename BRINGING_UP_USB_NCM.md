@@ -364,12 +364,14 @@ uses `init-net-no-handler`; `init-usb-ncm-net-with-handler` is there for
 code that registers an endpoint handler instead.
 
 **A RST on the server port usually means the endpoints are gone, not that
-the port is closed.** Nothing recovers an endpoint stuck in
-`TCP_SYN_RECEIVED` or `TCP_ESTABLISHED` — `http-main` sets `no-timeout`
-while `http-start-set?` is false — so a connection that establishes and
-goes quiet pins its endpoint for good. `net-config::max-endpoints` is 4 and
-`http-server-count` is 3, so three such connections leave nothing
-listening and every later SYN falls through to `send-ipv4-rst-for-packet`.
+the port is closed.** `http-main` waits with `no-timeout` while
+`http-start-set?` is false, and that flag is only set once the task has
+woken with the endpoint at `TCP_ESTABLISHED` or `TCP_CLOSE_WAIT`. An
+established connection that goes quiet after that is bounded by
+`close-delay` and is reaped. An endpoint left in `TCP_SYN_RECEIVED`, or one
+whose task never woke at all, is not. `net-config::max-endpoints` is 4 and
+`http-server-count` is 3, so three of those leave nothing listening and
+every later SYN falls through to `send-ipv4-rst-for-packet`.
 `init-http-state` stores a null endpoint and carries on when a listen
 fails, so the server still reports itself started. To see the real state:
 
@@ -383,11 +385,13 @@ from `extra/rp_common/net_tools/usb_ncm_endpoint_probe.fs`, loaded after
 the net layer. Three endpoints reading `state 1 port 80` after
 `start-http-server` is the healthy case.
 
-Two upstream defects met along the way, neither fixed here.
-`send-ipv4-rst-for-packet` sets the acknowledgement number but not the ACK
-flag, and uses `seq` rather than `seq+1`, so hosts discard the RST and a
-connection attempt times out instead of being refused. And the stuck
-endpoints above have no reaper.
+Three upstream defects met along the way, none fixed here and all written
+up in `UPSTREAM_NOTES.md`: the RST above sent without its ACK flag and
+with a random sequence number, so hosts discard it; an endpoint left in
+`TCP_SYN_RECEIVED` never being reaped, which three unanswered SYNs can use
+to disable the server until reboot; and a failed listen in
+`init-http-state` being silent, so a server reports itself started with
+nothing listening.
 
 ## Recovery
 

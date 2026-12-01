@@ -250,6 +250,12 @@ begin-module usb-class-ncm
   \ NCM notification endpoint to Host
   usb-endpoint-profile buffer: EP5-to-Host
 
+  \ Are the data endpoints live?  Whether a profile has been initialised
+  \ cannot be told from its contents: these buffers are RAM that nothing
+  \ clears, and RAM survives a warm reboot, so before the data interface
+  \ has first been selected they hold whatever was last at that address.
+  variable ncm-data-live?
+
   \ This class's data interface number
   : ncm-data-interface ( -- interface )
     ncm-comm-interface @ 1+
@@ -758,15 +764,22 @@ begin-module usb-class-ncm
   \ Bring the data interface up: endpoints live, listening, host told
   : ncm-start-data ( -- )
     init-ncm-data-endpoints
+    true ncm-data-live? !
     0 ncm-rx-offset !
     ncm-arm-rx
     ncm-report-link-up
   ;
 
-  \ Take the data interface down
+  \ Take the data interface down.  Only the endpoints we have actually
+  \ brought up are torn down: disabling one means writing to the control
+  \ register whose address its profile holds, and an untouched profile
+  \ holds no such address.
   : ncm-stop-data ( -- )
-    EP2-to-Host disable-usb-endpoint
-    EP2-to-Pico disable-usb-endpoint
+    ncm-data-live? @ if
+      EP2-to-Host disable-usb-endpoint
+      EP2-to-Pico disable-usb-endpoint
+      false ncm-data-live? !
+    then
     0 ncm-rx-offset !
   ;
 
@@ -879,8 +892,18 @@ begin-module usb-class-ncm
     0 ncm-tx-oversize !
   ;
 
+  \ Clear the endpoint profiles, so that nothing reads a stale address out
+  \ of one before the endpoint it describes has been brought up
+  : init-ncm-endpoint-profiles ( -- )
+    EP2-to-Host usb-endpoint-profile 0 fill
+    EP2-to-Pico usb-endpoint-profile 0 fill
+    EP5-to-Host usb-endpoint-profile 0 fill
+    false ncm-data-live? !
+  ;
+
   : init-ncm ( -- )
     generate-ncm-mac
+    init-ncm-endpoint-profiles
     init-ncm-ntb-parameters
     ncm-ntb-in-max-size ncm-ntb-input-size !
     0 ncm-packet-filter !

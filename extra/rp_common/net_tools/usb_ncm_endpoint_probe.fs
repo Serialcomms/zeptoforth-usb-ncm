@@ -26,6 +26,13 @@
 \ server can report itself started while nothing is listening, and an
 \ arriving SYN is answered with a RST.
 \
+\ Load this after the net layer, and bring the interface up with
+\ init-dhcp-ipv4 or init-static-ipv4 before calling anything here: until
+\ then my-interface holds whatever SRAM powered up as.  Nothing in this
+\ file asks to be compiled to flash, so it follows whatever state the
+\ loader left and is normally in RAM, which means reloading it after every
+\ reboot.
+\
 \ free-endpoints says how many are available, taking them and giving them
 \ straight back, so it can be run before and after starting a server:
 \
@@ -64,6 +71,17 @@ begin-module usb-ncm-probe
   \ held-count lives in RAM, which nothing clears on a warm reboot
   0 held-count !
 
+  \ Raised when the probe is run before the interface exists.  my-interface
+  \ then holds whatever SRAM powered up as, and calling a method on it
+  \ faults rather than failing.
+  : x-usb-ncm-net-not-up ( -- )
+    ." USB NCM network not up; run init-dhcp-ipv4 or init-static-ipv4 first"
+    cr
+  ;
+
+  \ Refuse to touch the interface until it has been built
+  : check-net-up ( -- ) net-up? @ not triggers x-usb-ncm-net-not-up ;
+
   \ Take every listen endpoint that is free
   : take-free-endpoints ( -- )
     0 held-count !
@@ -87,6 +105,7 @@ begin-module usb-ncm-probe
 
   \ Report how many listen endpoints are free, leaving the pool as found
   : free-endpoints ( -- )
+    check-net-up
     take-free-endpoints
     held-count @ { free }
     release-held-endpoints
@@ -96,6 +115,7 @@ begin-module usb-ncm-probe
 
   \ Listen on a port and leave it listening
   : probe-listen { port -- }
+    check-net-up
     port my-interface @ allocate-tcp-listen-endpoint if
       cr ." listening on port " port .
       ." endpoint " dup .

@@ -62,6 +62,23 @@ begin-module usb-ncm-frame
     \ The IP MTU, which is the largest frame less its Ethernet header
     1500 constant usb-ncm-mtu
 
+    \ The host takes the address in the iMACAddress string descriptor for
+    \ its own end of the link, so the device cannot also use it: both ends
+    \ of the link would answer to one address.  The device uses the
+    \ advertised address with the low bit of the last octet inverted, which
+    \ leaves the OUI, the locally-administered bit and the multicast bit
+    \ untouched and cannot collide with the host.
+    $01 constant device-mac-last-octet-xor
+
+    \ The index of the last octet, the only one that differs
+    5 constant device-mac-last-octet
+
+    \ One octet of the device's own MAC address
+    : device-mac-octet { index -- byte }
+      ncm-mac-addr index + c@
+      index device-mac-last-octet = if device-mac-last-octet-xor xor then
+    ;
+
   end-module> import
 
   \ Frames dropped on arrival because the receive queue was full.  An
@@ -155,14 +172,16 @@ begin-module usb-ncm-frame
 
     \ Get the MAC address, as the cell pair zeptoIP uses: the high cell
     \ holds the first two octets and the low cell the remaining four.
+    \ This is the device's own address, which differs from the advertised
+    \ one in the last octet; see device-mac-octet.
     :noname ( self -- D: mac-addr )
       drop
-      ncm-mac-addr 2 + c@ 24 lshift
-      ncm-mac-addr 3 + c@ 16 lshift or
-      ncm-mac-addr 4 + c@  8 lshift or
-      ncm-mac-addr 5 + c@           or
-      ncm-mac-addr 0 + c@  8 lshift
-      ncm-mac-addr 1 + c@           or
+      2 device-mac-octet 24 lshift
+      3 device-mac-octet 16 lshift or
+      4 device-mac-octet  8 lshift or
+      5 device-mac-octet           or
+      0 device-mac-octet  8 lshift
+      1 device-mac-octet           or
     ; define mac-addr@
 
     \ Set the MAC address.  The host was told this address in a descriptor
@@ -239,10 +258,28 @@ begin-module usb-ncm-frame
   end-implement
 
   \ Report the queue side of the link, to go with ncm-status
+  \ Print six octets as a MAC address
+  : print-mac-octets { xt -- }
+    6 0 ?do
+      i xt execute h.2
+      i 5 < if ." :" then
+    loop
+  ;
+
+  \ Print the device's own MAC address
+  : print-device-mac ( -- ) ['] device-mac-octet print-mac-octets ;
+
+  \ Print the address the host took for its end of the link
+  : print-host-mac ( -- )
+    [: ncm-mac-addr swap + c@ ;] print-mac-octets
+  ;
+
   : usb-ncm-frame-status ( -- )
     ." receive queue drops: " usb-ncm-rx-drops @ . cr
     ." transmit ready:      " ncm-tx-ready? if ." yes" else ." no" then cr
     ." link up:             " ncm-link-up? if ." yes" else ." no" then cr
+    ." device MAC:          " print-device-mac cr
+    ." host MAC:            " print-host-mac cr
   ;
 
 end-module

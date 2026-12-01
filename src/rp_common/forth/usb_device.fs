@@ -85,7 +85,21 @@ begin-module usb-device
 
   \ Each class takes its interfaces after the one before it, and a class
   \ that is absent takes none, so its first-interface constant lands on the
-  \ next class's and goes unused.
+  \ next class's and goes unused.  CDC takes two, MSC one, NCM two.
+  \
+  \ Endpoint numbers are not allocated here.  Each class fixes its own in
+  \ its own file, so they do not move when a class is left out:
+  \
+  \   0  control, both directions      core
+  \   1  bulk, both directions         CDC   console data
+  \   2  bulk, both directions         NCM   NTB blocks, alt setting 1 only
+  \   3  interrupt in                  CDC   serial state
+  \   4  bulk, both directions         MSC   bulk-only transport
+  \   5  interrupt in                  NCM   link and speed notifications
+  \
+  \ 2 and 5 were spare for a second CDC that was never used.  max-usb-
+  \ endpoints is 16, so anything added later takes 6 upwards.  The table in
+  \ BRINGING_UP_USB_NCM.md carries the packet sizes as well.
   0 constant cdc-first-interface
   cdc-first-interface usb-cdc? [if] cdc-interface-count [else] 0 [then] +
     constant msc-first-interface

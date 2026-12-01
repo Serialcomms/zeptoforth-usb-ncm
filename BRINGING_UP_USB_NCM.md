@@ -39,6 +39,35 @@ line it was loaded over, and there is no empty drive for the host to poll.
 Add the USB console with `setup_full_usb_ncm.fs` once the link works, and
 mass storage after that by setting `usb-msc?` true as well.
 
+### Endpoint allocation
+
+Endpoint numbers are fixed per class, in that class's own file, rather than
+allocated at registration. They do not move when a class is left out, so
+the same number means the same thing in every build.
+
+| EP | Direction | Type | Max packet | Class | Carries |
+| --- | --- | --- | --- | --- | --- |
+| 0 | in and out | control | 64 | core | setup and control transfers |
+| 1 | in and out | bulk | 64 | CDC | console data |
+| 2 | in and out | bulk | 64 | NCM | NTB transfer blocks, live only on alternate setting 1 |
+| 3 | in | interrupt | 16 | CDC | serial state notifications |
+| 4 | in and out | bulk | 64 | MSC | bulk-only transport |
+| 5 | in | interrupt | 16 | NCM | NETWORK_CONNECTION and CONNECTION_SPEED_CHANGE, 16 ms interval |
+| 6–15 | | | | free | `max-usb-endpoints` is 16 |
+
+2 and 5 were left spare for a second CDC function that was never used, and
+NCM has them now. Anything added later takes 6 upwards.
+
+Interface numbers, unlike endpoints, *are* allocated in order to the
+classes present, so they do move. CDC takes two, MSC one, NCM two:
+
+| Classes | CDC | MSC | NCM | Total |
+| --- | --- | --- | --- | --- |
+| console, mass storage | 0–1 | 2 | | 3 |
+| console, NCM | 0–1 | | 2–3 | 4 |
+| NCM | | | 0–1 | 2 |
+| console, mass storage, NCM | 0–1 | 2 | 3–4 | 5 |
+
 ## A serial adapter is required
 
 The kernel console is UART0 at 115200 baud on GP0 (TX) and GP1 (RX):

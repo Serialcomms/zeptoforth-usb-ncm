@@ -219,7 +219,70 @@ blocks, no block overruns, no receive queue drops and no oversized frames.
 
 Where the host does run a DHCP server on the link, through Windows internet
 connection sharing or dnsmasq, use `usb-ncm-net::init-dhcp-ipv4` instead of
-the static sequence.
+the static sequence. `discover-ipv4-addr` takes `dhcp-sema` with no
+timeout, so with no server answering it blocks the console indefinitely
+rather than failing. To watch the exchange:
+
+```
+true to net-config::dhcp-log?
+```
+
+The five "Trying to confirm DHCP with ARP" lines are duplicate address
+detection, `dhcp-arp-attempt-count` being 5. Silence is the pass
+condition; a reply would send a DHCPDECLINE.
+
+## Things that are not what they look like
+
+**RAM survives a warm reboot.** Anything in a flash-compiled `buffer:` or
+`variable` keeps its previous contents across `reboot`, so bring-up state
+has to be cleared explicitly rather than assumed zero. This has produced a
+hard fault in `disable-usb-endpoint` from stale endpoint profiles, and a
+reading of no free endpoints from an interface that had not been rebuilt in
+that boot. `net-up?` is cleared both at load and from an `initializer` for
+this reason, and `usb-ncm-net::print-link-status` reports it.
+
+**The interface cannot be rebuilt under a running server.**
+`init-usb-ncm-net` calls `init-object` on the interface, which resets its
+endpoint array; a server task still waiting on an endpoint is left holding
+one that no longer exists. Going from `init-static-ipv4` to
+`init-dhcp-ipv4` without a reboot was enough to do it, so it now raises
+`x-usb-ncm-net-already-up` instead.
+
+**net-http needs the interface built without the endpoint process.** Its
+server tasks call `wait-ready-endpoint` themselves; the endpoint process
+loops on `get-ready-endpoint`, which dequeues, and takes ready endpoints
+before those tasks see `endpoint-enqueued?` go true. The symptom is a
+connection that is accepted, reaches `TCP_ESTABLISHED` and is never served,
+while `task::dump-tasks` shows the `http` tasks parked indefinitely and a
+capture shows a bare ACK retransmitted every 811 ms. `init-usb-ncm-net`
+uses `init-net-no-handler`; `init-usb-ncm-net-with-handler` is there for
+code that registers an endpoint handler instead.
+
+**A RST on the server port usually means the endpoints are gone, not that
+the port is closed.** Nothing recovers an endpoint stuck in
+`TCP_SYN_RECEIVED` or `TCP_ESTABLISHED` — `http-main` sets `no-timeout`
+while `http-start-set?` is false — so a connection that establishes and
+goes quiet pins its endpoint for good. `net-config::max-endpoints` is 4 and
+`http-server-count` is 3, so three such connections leave nothing
+listening and every later SYN falls through to `send-ipv4-rst-for-packet`.
+`init-http-state` stores a null endpoint and carries on when a listen
+fails, so the server still reports itself started. To see the real state:
+
+```
+usb-ncm-net::init-dhcp-ipv4
+usb-ncm-probe::learn-endpoints        \ while they are all still free
+usb-ncm-probe::dump-endpoints
+```
+
+from `extra/rp_common/net_tools/usb_ncm_endpoint_probe.fs`, loaded after
+the net layer. Three endpoints reading `state 1 port 80` after
+`start-http-server` is the healthy case.
+
+Two upstream defects met along the way, neither fixed here.
+`send-ipv4-rst-for-packet` sets the acknowledgement number but not the ACK
+flag, and uses `seq` rather than `seq+1`, so hosts discard the RST and a
+connection attempt times out instead of being refused. And the stuck
+endpoints above have no reaper.
 
 ## Recovery
 

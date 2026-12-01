@@ -33,12 +33,16 @@
 \ loader left and is normally in RAM, which means reloading it after every
 \ reboot.
 \
-\ free-endpoints says how many are available, taking them and giving them
-\ straight back, so it can be run before and after starting a server:
+\ The usual order, before anything is served:
 \
-\   usb-ncm-probe::free-endpoints          \ expect all of them free
+\   usb-ncm-net::init-dhcp-ipv4
+\   usb-ncm-probe::learn-endpoints        \ while they are all still free
+\   usb-ncm-probe::dump-endpoints         \ all closed
 \   usb-ncm-http::start-http-server
-\   usb-ncm-probe::free-endpoints          \ expect three fewer
+\   usb-ncm-probe::dump-endpoints         \ expect three listening on 80
+\
+\ free-endpoints says how many are available, taking them and giving them
+\ straight back, so it can be run at any point.
 \
 \ probe-listen tests the accept path on its own, with no server task.  It
 \ leaves the endpoint listening, so a host connection to that port should
@@ -53,7 +57,6 @@ begin-module usb-ncm-probe
   net-misc import
   net-consts import
   net-config import
-  net-ipv4 import
   usb-ncm-net import
 
   begin-module usb-ncm-probe-internal
@@ -67,10 +70,19 @@ begin-module usb-ncm-probe
     \ How many of them it is holding
     variable held-count
 
+    \ The endpoint addresses, once learned.  They are fixed slots inside
+    \ the interface, so an address stays valid after the endpoint is given
+    \ back and taken by something else.
+    max-endpoints cells buffer: known-endpoints
+
+    \ How many addresses have been learned
+    variable known-count
+
   end-module> import
 
-  \ held-count lives in RAM, which nothing clears on a warm reboot
+  \ Both counts live in RAM, which nothing clears on a warm reboot
   0 held-count !
+  0 known-count !
 
   \ Raised when the probe is run before the interface exists.  my-interface
   \ then holds whatever SRAM powered up as, and calling a method on it
@@ -78,6 +90,11 @@ begin-module usb-ncm-probe
   : x-usb-ncm-net-not-up ( -- )
     ." USB NCM network not up; run init-dhcp-ipv4 or init-static-ipv4 first"
     cr
+  ;
+
+  \ Raised when the endpoint addresses are not known yet
+  : x-endpoints-not-learned ( -- )
+    ." endpoint addresses not known; run learn-endpoints first" cr
   ;
 
   \ Refuse to touch the interface until it has been built
@@ -114,20 +131,34 @@ begin-module usb-ncm-probe
     ." of " max-endpoints . cr
   ;
 
-  \ The interface's endpoint array, which find-listen-ipv4-endpoint walks
-  : endpoint-at { index -- endpoint }
-    my-interface @ intf-endpoints <ipv4-endpoint> class-size index * +
+  \ Record the addresses the probe is currently holding
+  : record-held-endpoints ( -- )
+    held-count @ 0 ?do
+      held-endpoints i cells + @ known-endpoints i cells + !
+    loop
+    held-count @ known-count !
+  ;
+
+  \ Learn where the interface's endpoints are, by taking them all and
+  \ giving them straight back.  Run this while they are all still free,
+  \ before starting any server; the addresses stay valid afterwards.
+  : learn-endpoints ( -- )
+    check-net-up
+    take-free-endpoints
+    record-held-endpoints
+    release-held-endpoints
+    cr ." learned " known-count @ . ." of " max-endpoints . ." endpoints" cr
   ;
 
   \ Report one endpoint.  try-ipv4-accept-endpoint takes a SYN only when
   \ the state is TCP_LISTEN or TCP_SYN_RECEIVED and the port matches, so
   \ those two fields are what decide whether a server is reachable.
   : print-endpoint { index -- }
-    index endpoint-at { endpoint }
+    known-endpoints index cells + @ { endpoint }
     ." endpoint " index .
+    ." at " endpoint .
     ." state " endpoint endpoint-tcp-state@ .
     ." port " endpoint endpoint-local-port@ .
-    ." raw " endpoint endpoint-state @ h.8
     cr
   ;
 
@@ -139,11 +170,12 @@ begin-module usb-ncm-probe
     TCP_ESTABLISHED . ." established" cr
   ;
 
-  \ Report every endpoint in the interface
+  \ Report every endpoint whose address has been learned
   : dump-endpoints ( -- )
     check-net-up
+    known-count @ 0= triggers x-endpoints-not-learned
     cr
-    max-endpoints 0 ?do i print-endpoint loop
+    known-count @ 0 ?do i print-endpoint loop
     print-state-key
   ;
 

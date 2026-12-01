@@ -1,0 +1,168 @@
+# Bringing up the USB NCM link on the RP2350
+
+The USB CDC-NCM function carries Ethernet frames over the board's own USB
+port. It is part of the USB stack in the image rather than a module loaded
+on top, so changing it means rebuilding the Forth layer on the board. This
+is the sequence for doing that from a clean board, with what to check at
+each stage.
+
+For the network side once the link is up, see the USB NCM section of
+`BUILDING_AND_USING_ZEPTOIP.md`.
+
+## A serial adapter is required
+
+The kernel console is UART0 at 115200 baud on GP0 (TX) and GP1 (RX):
+`src/rp2350/console.s` drives `UART0_BASE`, and `src/rp2350/hardware.s`
+leaves only GP0 and GP1 off SIO function. The USB console does not exist
+until the Forth layer has been loaded, so the load itself goes over UART.
+
+The adapter is also the way back in when the USB stack is the thing under
+test. `serial-console` and `usb-console` switch the console between the two
+once both exist.
+
+## Choice of platform
+
+Use `rp2350`: two cores, and not the 16 MiB variant.
+
+* `rp2350_1core` will not do. zeptoIP and its drivers run on core 1.
+* `rp2350_16mib` is for boards with 16 MiB of flash, such as the Pimoroni
+  Pico Plus 2, not for an RP2350A board such as the Tiny 2350.
+
+## 1. Build the kernel
+
+```
+make rp2350
+```
+
+The result is `src/rp2350/obj/zeptoforth.rp2350.uf2`. This needs
+`arm-none-eabi-as`, `arm-none-eabi-ld`, `arm-none-eabi-objcopy` and
+python3. The kernel is assembly only and does not contain the USB stack, so
+a change to the Forth layer does not change it.
+
+## 2. Flash the kernel
+
+Hold BOOTSEL while connecting the board, then copy the UF2 to the mass
+storage volume that appears. The board restarts into the bare kernel with
+its console on UART.
+
+Confirm there is a prompt on the serial adapter at 115200 before going on.
+
+## 3. Load the Forth layer
+
+```
+utils/codeload3.sh -B 115200 -p /dev/ttyUSB0 serial src/rp2350/forth/setup_full_usb.fs
+```
+
+This compiles 57 files to flash and takes several minutes. `codeload3.sh`
+creates its own python virtual environment on first run.
+
+This stage is where the USB stack is compiled, so it is where a fault in it
+appears. The console output names the file being included when it throws:
+
+| File | What it holds |
+| --- | --- |
+| `usb_core.fs` | hardware, endpoint 0, control transfers, class registry |
+| `usb_class_cdc.fs` | the console |
+| `usb_class_msc.fs` | mass storage |
+| `usb_class_ncm.fs` | NCM |
+| `usb_device.fs` | interface numbering and the descriptor set |
+
+For `setup_full_msc_only.fs`, substitute it above; it loads the same USB
+files and differs only in whether the console is on USB.
+
+## 4. Reboot and check the device
+
+```
+reboot
+usb-class-ncm::ncm-status
+```
+
+The console moves to USB on reboot. `ncm-status` reporting `link up: no` is
+correct at this stage: whether the data interface is active is the host's
+decision, taken when it selects alternate setting 1. What is worth checking
+here is that the MAC address derived from the board's unique ID is a
+sensible locally administered unicast address, and that the counters are
+zero.
+
+## 5. Check what the host made of it
+
+On Linux:
+
+```
+dmesg | tail -40
+lsusb -v -d 0912:cccc
+ip link
+```
+
+Three functions should enumerate, `cdc_ncm` should bind to the third, and a
+new interface should appear. `ncm-status` on the board should then report
+`link up: yes`.
+
+Linux is the better host to start with. `dmesg` says plainly what was made
+of the descriptors, and there is no cached driver binding in the way. A
+Windows machine that has already seen this VID and PID as a device with
+three interfaces may hold a binding that stops the NCM function attaching;
+if that happens, either remove the device in Device Manager with hidden
+devices shown, or give the NCM build its own product ID.
+
+If the function does not bind, `lsusb -v` output is the place to look, as
+it shows what the host parsed rather than what was intended.
+
+## 6. Load the network layer
+
+```
+utils/codeload3.sh -B 115200 -p /dev/ttyUSB0 serial extra/rp_common/usb_ncm_http_ipv4_all.fs
+```
+
+## 7. Bring up addressing and the server
+
+A USB device does not serve DHCP, so unless the host runs a DHCP server on
+this link both ends are configured by hand:
+
+```
+192 168 7 1 net-misc::make-ipv4-addr
+255 255 255 0 net-misc::make-ipv4-addr
+192 168 7 2 net-misc::make-ipv4-addr
+192 168 7 2 net-misc::make-ipv4-addr
+usb-ncm-net::init-static-ipv4
+usb-ncm-http::start-http-server
+```
+
+Then on the host:
+
+```
+sudo ip addr add 192.168.7.2/24 dev usb0
+sudo ip link set usb0 up
+ping 192.168.7.1
+curl http://192.168.7.1/time
+```
+
+A reply to the ping means ARP completed, which exercises the whole frame
+path in both directions along with the MAC address as the stack reads it.
+After that:
+
+```
+usb-class-ncm::ncm-status
+usb-ncm-frame::usb-ncm-frame-status
+```
+
+Frames and bytes should be counted in both directions, with no malformed
+blocks, no block overruns, no receive queue drops and no oversized frames.
+
+Where the host does run a DHCP server on the link, through Windows internet
+connection sharing or dnsmasq, use `usb-ncm-net::init-dhcp-ipv4` instead of
+the static sequence.
+
+## Recovery
+
+Hold BOOTSEL and flash the kernel UF2 again. Nothing survives that, so the
+board cannot be left in a state that needs anything else.
+
+## Saving the result
+
+Once a build is working, dumping it to a flashable image avoids repeating
+steps 2 and 3:
+
+```
+utils/make_uf2_image.sh <version> rp2350 /dev/ttyUSB0 full_usb
+```

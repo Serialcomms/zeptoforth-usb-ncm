@@ -184,6 +184,8 @@ utils/codeload3.sh -B 115200 -p /dev/ttyUSB0 serial extra/rp_common/usb_ncm_http
 
 ## 7. Bring up addressing and the server
 
+### Static addressing
+
 A USB device does not serve DHCP, so unless the host runs a DHCP server on
 this link both ends are configured by hand:
 
@@ -217,11 +219,54 @@ usb-ncm-frame::usb-ncm-frame-status
 Frames and bytes should be counted in both directions, with no malformed
 blocks, no block overruns, no receive queue drops and no oversized frames.
 
-Where the host does run a DHCP server on the link, through Windows internet
-connection sharing or dnsmasq, use `usb-ncm-net::init-dhcp-ipv4` instead of
-the static sequence. `discover-ipv4-addr` takes `dhcp-sema` with no
-timeout, so with no server answering it blocks the console indefinitely
-rather than failing. To watch the exchange:
+### DHCP addressing
+
+The board takes an address from the host, which has to be running a DHCP
+server on the link. On Linux, NetworkManager's shared mode does that and
+NATs to the upstream network at the same time; on Windows, internet
+connection sharing; otherwise dnsmasq by hand.
+
+The interface name follows the address in the `iMACAddress` string
+descriptor, which the host takes for its own end of the link, so it is
+`enx` followed by that address with no separators:
+
+```
+ip -o link show | grep enx
+```
+
+Configure it once, substituting the name from that output:
+
+```
+sudo nmcli connection add type ethernet ifname enxe6639857a346 \
+    con-name usb-ncm ipv4.method shared
+sudo nmcli connection up usb-ncm
+```
+
+Shared mode puts the host at `10.42.0.1/24` and hands out the rest of that
+subnet. Confirm before touching the board:
+
+```
+ip -4 addr show dev enxe6639857a346
+```
+
+Then on the board:
+
+```
+usb-ncm-net::init-dhcp-ipv4
+```
+
+which prints the lease it gets:
+
+```
+IPv4 address: 10.42.0.124
+IPv4 netmask: 255.255.255.0
+Gateway IPv4 address: 10.42.0.1
+DNS server IPv4 address: 10.42.0.1
+```
+
+`discover-ipv4-addr` takes `dhcp-sema` with no timeout, so with nothing
+answering it blocks the console indefinitely rather than failing. Set the
+logging flag first if the exchange needs watching:
 
 ```
 true to net-config::dhcp-log?
@@ -230,6 +275,42 @@ true to net-config::dhcp-log?
 The five "Trying to confirm DHCP with ARP" lines are duplicate address
 detection, `dhcp-arp-attempt-count` being 5. Silence is the pass
 condition; a reply would send a DHCPDECLINE.
+
+### Checking the lease
+
+From the host, the lease as the server granted it, which is the one place
+the board's MAC address and its address appear together:
+
+```
+cat /var/lib/NetworkManager/dnsmasq-enxe6639857a346.leases
+```
+
+The MAC there is the device's own, one greater in the last octet than the
+advertised address the interface is named after. `journalctl -u
+NetworkManager` carries the same exchange if the lease file is not where
+this build keeps it.
+
+Then that the two ends agree, and that frames pass:
+
+```
+ip neigh show dev enxe6639857a346
+ping -c3 10.42.0.124
+```
+
+and on the board:
+
+```
+usb-ncm-net::print-ipv4-config
+usb-ncm-net::print-link-status
+```
+
+Two things to expect. The address is not stable across changes to the
+advertised MAC: a new device address is a new DHCP client and gets a new
+lease, so take the address from what `init-dhcp-ipv4` prints rather than
+from this document. And changing the advertised address changes the
+interface name, which leaves any `nmcli` connection bound to the old
+`ifname` inert — `nmcli connection modify usb-ncm connection.interface-name`
+to the new one.
 
 ## Things that are not what they look like
 

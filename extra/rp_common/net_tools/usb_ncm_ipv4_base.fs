@@ -106,14 +106,33 @@ begin-module usb-ncm-net
   ;
 
   \ Build the interface and start the stack's processes, without taking an
-  \ address
-  : init-usb-ncm-net ( -- )
+  \ address.  init-xt is the interface initializer to use, which decides
+  \ whether the endpoint process is started alongside the frame process.
+  : init-usb-ncm-net-with { init-xt -- }
     net-up? @ triggers x-usb-ncm-net-already-up
     <simple-usb-ncm-net-ipv4> my-usb-ncm-net init-object
     my-usb-ncm-net net-interface@ my-interface !
-    my-usb-ncm-net init-net
+    my-usb-ncm-net init-xt execute
     my-usb-ncm-net run-net-process
     true net-up? !
+  ;
+
+  \ Build the interface without the endpoint process, which is what
+  \ net-http needs.  Its server tasks call wait-ready-endpoint themselves,
+  \ and the endpoint process takes ready endpoints off the queue with
+  \ get-ready-endpoint before those tasks ever see endpoint-enqueued? go
+  \ true: the connection is accepted, reaches TCP_ESTABLISHED and is never
+  \ served, while the server task parks indefinitely.  http_server.fs says
+  \ as much at the top, requiring the no-handler base.  DHCP is unaffected,
+  \ being handled in frame-process rather than through an endpoint.
+  : init-usb-ncm-net ( -- )
+    ['] init-net-no-handler init-usb-ncm-net-with
+  ;
+
+  \ Build the interface with the endpoint process, for code that registers
+  \ an endpoint handler instead of waiting on endpoints itself
+  : init-usb-ncm-net-with-handler ( -- )
+    ['] init-net init-usb-ncm-net-with
   ;
 
   \ Bring the interface up with addresses set by hand

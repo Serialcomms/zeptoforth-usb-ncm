@@ -60,6 +60,11 @@ begin-module usb-class-msc
   \ Bulk-only transport class request: get the highest logical unit number
   $FE constant MSC_CLASS_GET_MAX_LUN
 
+  \ Bulk-only transport class request: reset the interface.  This is how a
+  \ host recovers the transport, so it has to be answered or a stall can
+  \ never be cleared.
+  $FF constant MSC_CLASS_RESET
+
   \ Command status wrapper length in bytes
   13 constant msc-csw-size
 
@@ -88,6 +93,12 @@ begin-module usb-class-msc
 
   \ Flag to signal unsupported command
   variable SCSI-unsupported?
+
+  \ Whether the transport has stalled on an invalid command block wrapper.
+  \ This latches: the bulk-only transport requires both bulk endpoints to
+  \ stay stalled until the host asks for a reset, because an invalid
+  \ wrapper leaves neither end knowing how much data was meant to follow.
+  variable CBW-stalled?
 
   \ Mass Storage endpoint to Host
   usb-endpoint-profile buffer: EP4-to-Host
@@ -226,7 +237,7 @@ begin-module usb-class-msc
 
   begin-structure CSW-size
     field:  CSW-dCSWSignature
-    field:  CSW-wCSWTag
+    field:  CSW-dCSWTag
     field:  CSW-dCSWDataResidue
     cfield: CSW-bCSWStatus
   end-structure
@@ -263,7 +274,7 @@ begin-module usb-class-msc
 
   : SCSI-response ( -- )
     response-cmd @ 0 >= if
-      CBW-COPY CBW-dCBWTag CSW CBW-dCBWTag 4 move
+      CBW-COPY CBW-dCBWTag CSW CSW-dCSWTag 4 move
       0 CSW CSW-dCSWDataResidue !
       0 { r-val }
       blks 0= if 1 to r-val else 0 to r-val then
@@ -291,7 +302,7 @@ begin-module usb-class-msc
 
   : SCSI-check-condition-response { unsupported? -- }
     response-cmd @ 0 >= if
-      CBW-COPY CBW-dCBWTag CSW CBW-dCBWTag 4 move
+      CBW-COPY CBW-dCBWTag CSW CSW-dCSWTag 4 move
       0 CSW CSW-dCSWDataResidue !
       1 CSW CSW-bCSWStatus c!
       CSW EP4-to-Host dpram-address @ msc-csw-size move
@@ -444,10 +455,34 @@ begin-module usb-class-msc
     endcase
   ;
 
-  : CBW-parse { CBW -- }
-    CBW CBW-COPY msc-cbw-size move
-    CBW CBW-dCBWSignature 4  s" USBC" equal-strings? if
+  \ Whether a command block wrapper is one this transport can act on:
+  \ exactly thirty-one bytes, the right signature, a logical unit the
+  \ device has, and a command block length that fits the field holding it.
+  : CBW-valid? { CBW bytes -- valid? }
+    bytes msc-cbw-size <> if false exit then
+    CBW CBW-dCBWSignature 4 s" USBC" equal-strings? not if false exit then
+    CBW CBW-bCBWLUN c@ LUNS @ > if false exit then
+    CBW CBW-bCBWCBLength c@ { cb-len }
+    cb-len 1 >= cb-len 16 <= and
+  ;
+
+  \ Stall both bulk endpoints until the host resets the transport
+  : CBW-stall ( -- )
+    true CBW-stalled? !
+    EP4-to-Host usb-send-stall-packet
+    EP4-to-Pico usb-send-stall-packet
+  ;
+
+  \ Act on a command block wrapper, or stall if it is not one.  Ignoring an
+  \ invalid wrapper leaves the host waiting out its own timeout with no
+  \ indication of what went wrong, so the transport stalls instead, which
+  \ is what the host is prepared for.
+  : CBW-parse { CBW bytes -- }
+    CBW bytes CBW-valid? if
+      CBW CBW-COPY msc-cbw-size move
       CBW CBW-dCBWCB CBW CBW-bCBWCBLength c@  SCSI-command
+    else
+      CBW-stall
     then
   ;
 
@@ -479,7 +514,9 @@ begin-module usb-class-msc
     EP4-to-Pico usb-update-transfer-bytes
     EP4-to-Pico usb-toggle-data-pid
     CBW-phase @ case
-      0 of EP4-to-Pico dpram-address @ CBW-parse endof
+      0 of
+        EP4-to-Pico dpram-address @ EP4-to-Pico transfer-bytes @ CBW-parse
+      endof
       2 of
         EP4-to-Pico dpram-address @ EP4-to-Pico source-address @ EP4-to-Pico transfer-bytes @ move
         EP4-to-Pico usb-update-endpoint-byte-counts
@@ -489,7 +526,9 @@ begin-module usb-class-msc
         then
       endof
     endcase
-    EP4-to-Pico msc-data-packet-size usb-receive-data-packet
+    CBW-stalled? @ not if
+      EP4-to-Pico msc-data-packet-size usb-receive-data-packet
+    then
   ;
 
   \ Default EP4-handler timeout
@@ -610,14 +649,48 @@ begin-module usb-class-msc
   \ Class driver hooks and registration
   \ ------------------------------------------------------------------
 
+  \ Return the transport to its ready state, without touching the EP4 task
+  \ or the endpoint configuration.  A phase left part way through is the
+  \ thing to clear: were it left at the data stage, the next command block
+  \ wrapper would be taken for the data that stage was waiting on.
+  : reset-msc-transport ( -- )
+    0 CBW-phase !
+    0 response-cmd !
+    false SCSI-unsupported? !
+    false CBW-stalled? !
+    0 LBA-CURRENT !
+    0 LBA-COUNT !
+    false EP4-to-Host endpoint-busy? !
+    false EP4-to-Pico endpoint-busy? !
+  ;
+
+  \ Answer a bulk-only mass storage reset.  The host clears the endpoint
+  \ halts itself with CLEAR_FEATURE afterwards, so this returns the
+  \ transport to its ready state and waits for the next wrapper.  No
+  \ SET_CONFIGURATION follows a reset, so the receive endpoint has to be
+  \ armed here rather than left to configure-msc.
+  : msc-bulk-reset ( -- )
+    usb-ack-control-out-request
+    reset-msc-transport
+    EP4-to-Pico msc-data-packet-size usb-receive-data-packet
+  ;
+
+  \ Handle a mass storage class request directed to the Pico
+  : msc-request-to-pico ( -- handled? )
+    true { handled? }
+    usb-setup setup-request c@ case
+      MSC_CLASS_RESET of msc-bulk-reset endof
+      false to handled?
+    endcase
+    handled?
+  ;
+
   \ Called once at USB initialisation
   : init-msc ( -- )
     0 LUNS !
-    0 CBW-phase !
-    0 response-cmd !
     s" USBS" CSW CSW-dCSWSignature swap move
     0 prevent-removal !
-    false SCSI-unsupported? !
+    reset-msc-transport
     EP4-task-init
   ;
 
@@ -633,9 +706,11 @@ begin-module usb-class-msc
   : register-msc-class { first-interface -- }
     register-usb-class { driver }
     first-interface msc-interface-count driver class-interfaces!
-    ['] init-msc            driver class-init-hook !
-    ['] configure-msc       driver class-configured-hook !
-    ['] msc-request-to-host driver class-request-to-host-hook !
+    ['] init-msc             driver class-init-hook !
+    ['] configure-msc        driver class-configured-hook !
+    ['] reset-msc-transport  driver class-reset-hook !
+    ['] msc-request-to-host  driver class-request-to-host-hook !
+    ['] msc-request-to-pico  driver class-request-to-pico-hook !
     ['] ep4-notify-to-host  msc-data-ep register-ep-to-host
     ['] ep4-notify-to-pico  msc-data-ep register-ep-to-pico
   ;

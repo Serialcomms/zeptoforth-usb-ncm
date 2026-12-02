@@ -138,47 +138,96 @@ others have no dependency on the frame device.
 ## Serving the documentation tree
 
 `html/` in this repository is the Sphinx build of the zeptoforth
-documentation, and makes a far better exercise of the server than one
-generated page: 101 HTML files, 8 scripts, 4 stylesheets, 5 images, nested
-three deep, with 41 names too long for 8.3.
+documentation — 101 HTML files, 8 scripts, 4 stylesheets, 5 images, nested
+three deep — and exercises mass storage, FAT32 and the file server with
+real content rather than one generated page.
 
-Served from the board's own flash, through `block.fs` and FAT32. On a
-16 MiB board the whole tree fits, so build for that platform:
+It is not a way to serve the documentation as a browsable site: 41 of those
+names are too long for 8.3, and `fat32.fs` resolves 8.3 only. See **Long
+file names do not resolve** below before expecting links to work.
+
+Served from the board's own flash, through `block.fs` and FAT32. The build
+has all three USB classes, so the block store the file server reads is the
+same one mass storage presents: the host writes the files, the board serves
+them.
+
+**1. Build and flash the kernel.** On a 16 MiB board the whole tree fits:
 
 ```
 make rp2350_16mib
 ```
 
-which lands `obj/zeptoforth.rp2350_16mib.uf2` at the top of the tree, then
-after flashing the kernel:
+That lands `obj/zeptoforth.rp2350_16mib.uf2` at the top of the tree. Hold
+BOOTSEL and copy it across.
+
+**2. Load the Forth layer over UART**, the kernel console being UART0:
 
 ```
 utils/codeload3.sh -B 115200 -p /dev/ttyUSB0 serial \
     src/rp2350_16mib/forth/setup_full_usb_ncm_msc.fs
 ```
 
-That build has all three USB classes, so the same block store the file
-server reads is the drive mass storage presents. Format and populate it
-from the host, eject it, then:
+**3. Reboot.** This setup sets `usb-console?` true, so `init-usb-console`
+runs from the init chain and moves the console to USB CDC. **Everything
+from here is on `/dev/ttyACM0`**, not `/dev/ttyUSB0`.
+
+**4. Load the net and file-server layer**, now over the USB console:
+
+```
+utils/codeload3.sh -B 115200 -p /dev/ttyACM0 serial \
+    extra/rp_common/usb_ncm_files_ipv4_all.fs
+```
+
+**5. Reboot again.** `init-prng` only runs from the init chain, and
+zeptoIP's DHCP needs it.
+
+**6. Give the drive a medium.** Nothing does this for you: `init-usb`
+passes `usb-msc-blocks!` the result of
+`[ defined? usb-msc-blocks [if] usb-msc-blocks [else] 0 [then] ]`, and no
+word of that name exists in the tree, so the host sees a drive with no
+medium. Block zero is write-protected by `<blocks>`'s `new`, and block zero
+is the MBR the filesystem needs, so enable writes before handing the object
+over:
+
+```forth
+oo import
+blk import
+<blocks> class-size buffer: msc-blk
+<blocks> msc-blk init-object
+true msc-blk write-blk-block-zero!
+msc-blk usb-class-msc::usb-msc-blocks!
+```
+
+These compile to RAM and so are lost on the next reboot. The medium also
+appears after the host has already enumerated the drive, so the host needs
+to re-poll — `sudo partprobe`, or unplug and replug.
+
+**7. Format and populate from the host.** `lsblk` to find it, an MBR with a
+FAT32 partition in slot 0, copy the tree in, then eject.
+
+**8. Serve it:**
 
 ```forth
 usb-ncm-net::init-dhcp-ipv4
 usb-ncm-files::start-file-server
 ```
 
-after loading `extra/rp_common/usb_ncm_files_ipv4_all.fs`. The site is then
-at `http://<address>/`, with directory listings where there is no
-`index.html`.
+Then `http://<address>/` gives a directory listing, and files are reachable
+by their 8.3 names — see below.
 
 ### How much fits
 
 `block.fs` takes the flash above `QUADSPI_Hidden_Size`, in 64 KiB sectors
 of 63 usable 1 KiB blocks, one block per sector going to the sector map:
 
-| Build | Flash | Block store | Blocks | Usable |
+`<blocks>` presents 512-byte logical blocks onto those, two to one, and
+that is the size mass storage reports — standard, so no host has trouble
+with it. One sector goes to overhead, `new` using `sector-count 1-`:
+
+| Build | Flash | Block store | 512-byte blocks | Usable |
 | --- | --- | --- | --- | --- |
-| `rp2350` | 4 MiB | 2 MiB | 2016 | 1.97 MiB |
-| `rp2350_16mib` | 16 MiB | 14 MiB | 14112 | 13.8 MiB |
+| `rp2350` | 4 MiB | 2 MiB | 3906 | 1.91 MiB |
+| `rp2350_16mib` | 16 MiB | 14 MiB | 28098 | 13.72 MiB |
 
 The servable tree is **3.09 MiB**, excluding `.doctrees` (5.6 MiB of Sphinx
 build cache) and `_sources` (844 KiB of reStructuredText), neither of which
@@ -193,30 +242,62 @@ everything else together — `index.html`, `genindex.html`, `_static/`,
 and `search.html` costs only the search page, which is client-side and
 would otherwise work.
 
-### Two changes this needed
+### Long file names do not resolve
+
+`fat32.fs` reads 8.3 names only, so the documentation tree cannot be
+browsed as a site. Every file is reachable, but by its short alias:
+
+```
+curl http://<address>/INDEX~1.HTM      \ works
+curl http://<address>/index.html       \ 404
+```
+
+`index.html` has a four-character extension and so cannot be an 8.3 name at
+all; the host stores it as a long name with `INDEX~1.HTM` as the alias, and
+every `.html` file is in the same position. Directory listings are
+self-consistent, since they emit the short names and link to them, so the
+tree can be walked by hand. The site's own references — `index.html`,
+`_static/basic.css`, `searchindex.js` — all miss.
+
+The long names are genuinely on the disk: the host writes proper LFN entry
+chains and reads them back, so nothing is wrong with the filesystem and no
+re-copying would be needed if the reader gained support. The gap is in the
+reader. `file-name@` returns `short-file-name` and `short-file-ext`, there
+is no long-name accessor on an entry, and the LFN words in `fat32.fs`
+(`entry-lfn?`, `entry-lfn-end?`, `remove-lfn`) appear only in the deletion
+paths, clearing orphaned LFN entries when a file is removed. `open-file`
+validates characters and then compares upcased against the short name.
+
+So this tree exercises mass storage, FAT32 and the file server, and is not
+a way to serve the documentation. For a site whose links work, keep every
+name within 8.3.
+
+### One change this needed
 
 `http_server_files.fs` served every file as `s" text/text"`, which is not a
 registered media type. A browser refuses a stylesheet or a script that does
-not arrive as `text/css` or a JavaScript type, so the site rendered
-unstyled with broken images. It now maps the extension to a content type
-and falls back to `application/octet-stream`.
+not arrive as `text/css` or a JavaScript type, so pages rendered unstyled
+with broken images. It now maps the extension to a content type and falls
+back to `application/octet-stream`. The comparison is case-insensitive,
+which matters here because the filesystem upcases names: `.HTM` has to
+match `htm`.
 
-`max-file-name-len` was 12, which is 8.3. `fat32.fs` supports long names —
-the 12 was only the buffer the directory lister reads into — so it is now
-64. Below that, 41 of the files in this tree would have listed truncated.
+`max-file-name-len` is also now 64 rather than 12. That only widens the
+buffer the directory lister reads into, and since the names it receives are
+8.3 regardless, it changes nothing until the reader understands long names.
 
 ### Watch for
 
 Nothing arbitrates between the host writing blocks over mass storage and
-the file server reading them. Eject the drive on the host before serving.
-
-`block.fs` has a 1 KiB block size, which mass storage reports as the
-logical block size. That is legal but unusual; whether a given host is
-happy formatting and mounting it is worth establishing before copying 3 MiB
-onto it.
+the file server reading them. Eject the drive on the host before serving;
+that sends SYNCHRONIZE CACHE, which `usb_class_msc.fs` answers with
+`blks flush-blocks`, so ejecting is sufficient.
 
 `init-fs` reads the MBR and the FAT32 partition in slot 0, so it raises on
 an unformatted drive rather than reporting anything friendlier.
+
+`serve-dir` emits `<li><a href="X">X</li>` with no closing `</a>`. Browsers
+recover; it is still wrong.
 
 ## Limits worth knowing
 
@@ -249,6 +330,15 @@ decide the status before the first `."`.
 ## Tested
 
 `/time` over NCM, by `curl` and by a browser, with static and DHCP
-addressing. The handlers shown above are illustrative and have not been run
-on hardware. `http_server_files.fs` and the console handlers have not been
-exercised over NCM at all, though nothing in them is device-dependent.
+addressing.
+
+The file server, on a 16 MiB board with all three USB classes: the host
+formatted and populated the block store over mass storage, the board read
+the filesystem back, directory listings served, and a file fetched by its
+8.3 name. That is mass storage, FAT32, NCM and HTTP working together, and
+the first exercise of the three-class descriptor set. Long names do not
+resolve, as above.
+
+The handlers shown earlier are illustrative and have not been run on
+hardware. The console handlers have not been exercised over NCM at all,
+though nothing in them is device-dependent.

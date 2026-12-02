@@ -105,6 +105,9 @@ begin-module net-http-files
   \ Where the long name of the entry being listed is read
   max-long-name-len buffer: long-name-buf
 
+  \ Where a leaf name resolved to its short form is kept
+  max-file-name-len buffer: resolved-name-buf
+
   <fat32-dir> class-size buffer: parent-dir
   <fat32-file> class-size buffer: leaf-file
   <fat32-dir> class-size buffer: leaf-dir
@@ -151,14 +154,38 @@ begin-module net-http-files
     addr files-base nip 1- + bytes files-base nip 1- -
   ;
 
-  \ Print the name to show for the entry read-dir just returned: its long
-  \ name where it has one, otherwise the short name, which is all an entry
-  \ written by a filesystem without long name support has.  The link itself
-  \ still carries the short name, since that is the only one open-file will
-  \ accept.
-  : type-display-name { D: short-name dir -- }
+  \ Translate a leaf name to the short name the filesystem can open.
+  \ open-file takes 8.3 names only, so a request carrying a long name has
+  \ to be matched against the directory first.  The name is returned
+  \ unchanged when nothing matches, which is the usual case for a name that
+  \ was already 8.3, and leaves the caller to report it missing.
+  : resolve-leaf-name { D: name dir -- D: name' }
+    dir rewind-dir
+    begin dir-entry dir read-dir while
+      long-name-buf max-long-name-len dir dir-long-name@ { D: long-name }
+      long-name nip if
+        long-name name equal-case-strings? if
+          resolved-name-buf max-file-name-len dir-entry file-name@
+          dir rewind-dir
+          exit
+        then
+      then
+    repeat
+    dir rewind-dir
+    name
+  ;
+
+  \ The name to use for the entry read-dir just returned: its long name
+  \ where it has one, otherwise its short name, which is all an entry
+  \ written without long name support has.  Since a long name in a request
+  \ now resolves, one name serves as both the link and its text.
+  : entry-name { dir -- D: name }
     long-name-buf max-long-name-len dir dir-long-name@ { D: long-name }
-    long-name nip if long-name type else short-name type then
+    long-name nip if
+      long-name
+    else
+      file-name-buf max-file-name-len dir-entry file-name@
+    then
   ;
 
   : serve-dir ( dir -- )
@@ -180,16 +207,13 @@ begin-module net-http-files
     [: { dir }
       begin dir-entry dir read-dir while
         dir-entry entry-file? if
-          file-name-buf max-file-name-len dir-entry file-name@ { D: file-name }
-          .\" <li><a href=\"" file-name type .\" \">"
-          file-name dir type-display-name
-          ." </a></li>" cr
+          dir entry-name { D: name }
+          .\" <li><a href=\"" name type .\" \">" name type ." </a></li>" cr
         else
           dir-entry entry-dir? if
-            file-name-buf max-file-name-len dir-entry file-name@ { D: dir-name }
-            .\" <li><a href=\"" dir-name type .\" /\">"
-            dir-name dir type-display-name
-            ." /</a></li>" cr
+            dir entry-name { D: name }
+            .\" <li><a href=\"" name type .\" /\">" name type ." /</a></li>"
+            cr
           then
         then
       repeat
@@ -282,6 +306,7 @@ begin-module net-http-files
               leaf-name nip 0= if
                 parent-dir serve-dir
               else
+                leaf-name parent-dir resolve-leaf-name to leaf-name
                 leaf-name parent-dir file? if
                   leaf-name leaf-file parent-dir open-file
                   leaf-file ['] serve-file try

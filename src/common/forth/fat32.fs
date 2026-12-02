@@ -606,6 +606,9 @@ begin-module fat32
     \ Read an entry from a directory, and return whether an entry was read
     method read-dir ( entry dir -- entry-read? )
 
+    \ Return a directory to its first entry, so it can be read again
+    method rewind-dir ( dir -- )
+
     \ Get the long name of the entry read-dir last returned, copied into the
     \ buffer given.  Returns zero bytes where that entry had no long name,
     \ in which case its short name from file-name@ is the only name it has.
@@ -2283,6 +2286,15 @@ begin-module fat32
         then
       until
     ; define read-dir
+
+    :noname { dir -- }
+      dir dir-open @ averts x-not-open
+      0 dir dir-offset !
+      dir dir-start-cluster @ dir dir-current-cluster !
+      0 dir dir-current-cluster-index !
+      0 dir dir-long-name-len !
+      dir reset-long-name
+    ; define rewind-dir
 
     :noname { c-addr u dir -- c-addr u' }
       dir dir-long-name-len @ u min { bytes }

@@ -4,7 +4,10 @@ Three defects found while bringing a new `<frame-interface>` (USB CDC-NCM)
 up against the existing stack on an RP2350. All are independent of the
 frame device and should reproduce on a Pico W.
 
-Nothing here is changed in this fork; the files are as upstream.
+**All three were addressed upstream in 787b11f6, two of them completely**,
+for IPv6 as well as IPv4. What each item says below is the state before
+that commit, kept as the record of what was reported; the resolution is
+noted at the end of each.
 
 ## 1. A TCP RST answering a SYN omits the ACK flag
 
@@ -57,6 +60,19 @@ Both branches need the incoming flags, available as `addr tcp-flags c@`
 before `addr` is consumed by `tcp-seq-no @ rev`. Note that `tcp.` in
 `net_misc.fs` reads these fields with `unaligned@` rather than `@`.
 
+**Fixed in 787b11f6.** Rather than branch on the incoming flags, the SYN
+case got a word of its own, `send-ipv4-rst-for-syn-packet`, reached from
+`process-ipv4-syn-packet` and sending sequence number zero,
+`tcp-seq-no @ rev 1+` as the acknowledgement and
+`[ TCP_RST TCP_ACK or ] literal` as the flags. `send-ipv4-rst-for-packet`
+keeps the remaining three call sites and now takes its sequence number
+from `tcp-ack-no` instead of `prandom`. `send-ipv6-rst-for-syn-packet` is
+the same change for IPv6. Splitting the word is tidier than the branch
+suggested here. One cosmetic leftover: the ACK-bearing form still fills in
+the acknowledgement field while leaving the flag clear, which a packet
+capture will still remark on, though the field is ignored without the
+flag.
+
 ## 2. A half-open connection pins an endpoint permanently
 
 `extra/rp_common/net_tools/http_server.fs`, `http-main`.
@@ -100,6 +116,16 @@ closes the endpoint and calls `init-http-state`, which re-listens — so a
 bounded wait for the pre-established case looks sufficient, whether that is
 `close-delay` or a separate establishment timeout.
 
+**Fixed in 787b11f6**, by `close-delay`. The condition that stamps
+`http-start` and sets `http-start-set?` now includes `TCP_SYN_RECEIVED`,
+and is separated from the condition that goes on to receive data, which
+still requires `TCP_ESTABLISHED` or `TCP_CLOSE_WAIT`. So the clock starts
+when the SYN is accepted rather than when the handshake completes, and the
+wait on the next pass is bounded. `systick-counter` counts tenths of a
+millisecond, so `close-delay` of 50000 reaps a half-open endpoint after
+five seconds — far longer than any real handshake, and quick enough that
+three of them no longer disable the server.
+
 ## 3. A failed listen is silent
 
 Same file, `init-http-state`:
@@ -119,6 +145,13 @@ Surfacing the failure — a raise, or a count of servers that actually got an
 endpoint — would make an exhausted pool visible where it happens rather
 than as unexplained resets later. With defects 1 and 2 above this is the
 difference between a diagnosable failure and a silent one.
+
+**Partly addressed in 787b11f6.** That branch is now
+`pause self init-http-state`, so a server that failed to listen no longer
+spins without yielding. The failure is still silent: `start-server` returns
+normally and reports nothing when no endpoint was available. With defect 2
+fixed the pool now recovers on its own, so a silent failure is much less
+likely to be permanent, which makes this the least pressing of the three.
 
 ## Not a defect, but easy to fall into
 

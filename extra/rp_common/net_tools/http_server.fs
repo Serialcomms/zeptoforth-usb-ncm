@@ -98,7 +98,13 @@ begin-module net-http
     256 constant uri-buffer-size
 
     \ Output buffer size
-    512 constant out-buffer-size
+    \ The output buffer is flushed to the endpoint whenever it fills, and
+    \ send-tcp-endpoint does not return until that data has been taken, so
+    \ this sets how many round trips a response costs.  At 512 bytes a
+    \ 23 KiB page took 46 of them, and a host that delays its
+    \ acknowledgements makes each one cost far more than the link's own
+    \ round trip time.
+    2048 constant out-buffer-size
 
     \ Close delay in ticks
     50000 constant close-delay

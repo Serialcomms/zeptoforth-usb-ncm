@@ -113,7 +113,9 @@ begin-module net-http-files
   <fat32-dir> class-size buffer: leaf-dir
   <fat32-entry> class-size buffer: dir-entry
 
-  512 constant file-buf-size
+  \ Matched to net-http's output buffer, so one read fills it once rather
+  \ than flushing it four times
+  2048 constant file-buf-size
   file-buf-size buffer: file-buf
 
   : init-dir-entry ( -- ) <fat32-entry> dir-entry init-object ;
@@ -159,7 +161,28 @@ begin-module net-http-files
   \ to be matched against the directory first.  The name is returned
   \ unchanged when nothing matches, which is the usual case for a name that
   \ was already 8.3, and leaves the caller to report it missing.
+  \ The offset of the first dot in a name, or -1 where it has none
+  : dot-offset { addr bytes -- offset }
+    bytes 0 ?do addr i + c@ [char] . = if i unloop exit then loop
+    -1
+  ;
+
+  \ Whether the filesystem can open this name as it stands, by the rules
+  \ fat32's validate-file-name and validate-dir-name apply.  A name that
+  \ passes needs no directory scan, and most do: basic.css, doctools.js and
+  \ every directory in this tree fit 8.3, so only names like index.html,
+  \ whose extension is four characters, have to be looked for.
+  : short-name? { addr bytes -- short? }
+    bytes 1 < if false exit then
+    addr bytes dot-offset { dot }
+    dot -1 = if bytes 8 <= exit then
+    dot 1 < dot 8 > or if false exit then
+    bytes dot - 1- { ext-bytes }
+    ext-bytes 1 >= ext-bytes 3 <= and
+  ;
+
   : resolve-leaf-name { D: name dir -- D: name' }
+    name short-name? if name exit then
     dir rewind-dir
     begin dir-entry dir read-dir while
       long-name-buf max-long-name-len dir dir-long-name@ { D: long-name }

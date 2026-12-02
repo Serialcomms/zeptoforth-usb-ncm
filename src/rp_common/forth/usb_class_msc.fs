@@ -100,13 +100,24 @@ begin-module usb-class-msc
   \ wrapper leaves neither end knowing how much data was meant to follow.
   variable CBW-stalled?
 
+  \ Set when the medium is changed, so that the next command reports a unit
+  \ attention.  That is how a host is told the medium may have changed and
+  \ that what it knows about the device is stale; without it, it finds out
+  \ only on its next poll of its own accord.
+  variable medium-changed?
+
   \ Mass Storage endpoint to Host
   usb-endpoint-profile buffer: EP4-to-Host
   \ Mass Storage endpoint to Pico
   usb-endpoint-profile buffer: EP4-to-Pico
 
   \ Set the block device presented by the mass storage class
-  : usb-msc-blocks! ( blocks-object -- ) to blks ;
+  \ Set the block device presented to the host.  Changing it raises a unit
+  \ attention, pending until the host asks for the sense data.
+  : usb-msc-blocks! ( blocks-object -- )
+    dup blks <> if true medium-changed? ! then
+    to blks
+  ;
 
   \ ------------------------------------------------------------------
   \ SCSI response data
@@ -189,6 +200,18 @@ begin-module usb-class-msc
   $0a c,        \ 10 additional bytes
   0 c, 0 c, 0 c, 0 c,
   $3a c, $00 c,       \ medium not present
+  0 c,
+  0 c, 0 c, 0 c,
+  \ 18 bytes total
+
+  create SCSI-request-sense-data-medium-changed
+  $70 c,        \ error
+  $00 c,
+  $06 c,        \ unit attention
+  0 c, 0 c, 0 c, 0 c,
+  $0a c,        \ 10 additional bytes
+  0 c, 0 c, 0 c, 0 c,
+  $28 c, $00 c,       \ not ready to ready change, medium may have changed
   0 c,
   0 c, 0 c, 0 c,
   \ 18 bytes total
@@ -277,7 +300,7 @@ begin-module usb-class-msc
       CBW-COPY CBW-dCBWTag CSW CSW-dCSWTag 4 move
       0 CSW CSW-dCSWDataResidue !
       0 { r-val }
-      blks 0= if 1 to r-val else 0 to r-val then
+      blks 0= medium-changed? @ or if 1 to r-val else 0 to r-val then
       response-cmd @ case
         SCSI_CMD_TEST_UNIT_READY of
           r-val CSW CSW-bCSWStatus c!
@@ -433,10 +456,15 @@ begin-module usb-class-msc
         SCSI-unsupported? @ if
           SCSI-request-sense-data-unsupported
         else
-          blks 0= if
-            SCSI-request-sense-data-no-medium
+          medium-changed? @ if
+            false medium-changed? !
+            SCSI-request-sense-data-medium-changed
           else
-            SCSI-request-sense-data
+            blks 0= if
+              SCSI-request-sense-data-no-medium
+            else
+              SCSI-request-sense-data
+            then
           then
         then
         EP4-to-Host dpram-address @ SCSI-request-sense-size move

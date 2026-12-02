@@ -48,6 +48,7 @@
 begin-module usb-ncm-files
 
   oo import
+  blk import
   net-http import
   net-http-files import
   simple-blocks-fat32 import
@@ -71,7 +72,28 @@ begin-module usb-ncm-files
     \ alone, so it is cleared at load and on every reboot after that.
     variable fs-built?
 
+    \ The block device mass storage presents to the host, so a site can be
+    \ copied onto the same store this serves from
+    <blocks> class-size buffer: msc-blocks
+
   end-module> import
+
+  \ Hand the block store to mass storage, with writes to block zero
+  \ allowed so the host can lay down a partition table.  Nothing does this
+  \ otherwise: init-usb passes usb-msc-blocks! whatever a word named
+  \ usb-msc-blocks evaluates to at compile time, and there is none, so the
+  \ host would see a drive with no medium.
+  \
+  \ Doing it from an initializer means the medium is there before the host
+  \ enumerates, so there is no transition for the host to notice and no
+  \ waiting for it to poll.
+  : init-msc-medium ( -- )
+    <blocks> msc-blocks init-object
+    true msc-blocks write-blk-block-zero!
+    msc-blocks usb-class-msc::usb-msc-blocks!
+  ;
+
+  usb-msc? [if] initializer init-msc-medium [then]
 
   : init-fs-built-flag ( -- ) false fs-built? ! ;
   initializer init-fs-built-flag

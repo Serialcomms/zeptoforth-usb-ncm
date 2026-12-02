@@ -20,7 +20,8 @@ for check in \
   checks/check_compile_state.py \
   checks/check_descriptors.py \
   checks/check_ntb.py \
-  checks/check_interface_logic.py
+  checks/check_interface_logic.py \
+  checks/check_lfn.py
 do
   echo "--- $check"
   if ! python3 -I "$check"; then

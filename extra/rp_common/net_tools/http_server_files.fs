@@ -102,6 +102,9 @@ begin-module net-http-files
   64 constant max-file-name-len
   max-file-name-len buffer: file-name-buf
 
+  \ Where the long name of the entry being listed is read
+  max-long-name-len buffer: long-name-buf
+
   <fat32-dir> class-size buffer: parent-dir
   <fat32-file> class-size buffer: leaf-file
   <fat32-dir> class-size buffer: leaf-dir
@@ -148,6 +151,16 @@ begin-module net-http-files
     addr files-base nip 1- + bytes files-base nip 1- -
   ;
 
+  \ Print the name to show for the entry read-dir just returned: its long
+  \ name where it has one, otherwise the short name, which is all an entry
+  \ written by a filesystem without long name support has.  The link itself
+  \ still carries the short name, since that is the only one open-file will
+  \ accept.
+  : type-display-name { D: short-name dir -- }
+    long-name-buf max-long-name-len dir dir-long-name@ { D: long-name }
+    long-name nip if long-name type else short-name type then
+  ;
+
   : serve-dir ( dir -- )
     path-buf path-buf-bytes + 1- c@ [char] / <> if
       http-protocol.
@@ -168,13 +181,15 @@ begin-module net-http-files
       begin dir-entry dir read-dir while
         dir-entry entry-file? if
           file-name-buf max-file-name-len dir-entry file-name@ { D: file-name }
-          .\" <li><a href=\"" file-name type .\" \">" file-name type ." </li>"
-          cr
+          .\" <li><a href=\"" file-name type .\" \">"
+          file-name dir type-display-name
+          ." </a></li>" cr
         else
           dir-entry entry-dir? if
             file-name-buf max-file-name-len dir-entry file-name@ { D: dir-name }
-            .\" <li><a href=\"" dir-name type .\" /\">" dir-name type ." /</li>"
-            cr
+            .\" <li><a href=\"" dir-name type .\" /\">"
+            dir-name dir type-display-name
+            ." /</a></li>" cr
           then
         then
       repeat

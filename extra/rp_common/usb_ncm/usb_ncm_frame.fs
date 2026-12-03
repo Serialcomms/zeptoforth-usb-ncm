@@ -122,22 +122,33 @@ begin-module usb-ncm-frame
     then
   ;
 
-  \ Hand the class driver the next frame waiting to be sent, if it can
-  \ take one.  One frame is in flight at a time, so this sends at most
-  \ one; the driver calls back when that one is done.  This runs on the
-  \ class driver's task.
+  \ Offer the frame at the head of the queue to the block being built,
+  \ reporting whether filling should stop.  A frame the driver takes is
+  \ retired, whether it was carried or discarded as one it cannot send, so
+  \ one bad frame cannot block the ones behind it.  A frame it will not
+  \ take stays queued for the next block.
+  : usb-ncm-offer-tx-frame { self -- done? }
+    self poll-tx-frame if
+      ncm-add-tx-datagram
+      dup if self retire-tx-frame then
+      not
+    else
+      2drop true
+    then
+  ;
+
+  \ Fill one block with the frames waiting to be sent and hand it over.
+  \ One block is in flight at a time and the driver calls back when it is
+  \ done, so what queues up meanwhile goes in the next one: a burst
+  \ crosses the link as a few transfers rather than one per frame.  This
+  \ runs on the class driver's task.
   : usb-ncm-pump-tx ( -- )
     the-usb-ncm-frame-interface @ { self }
     self if
       ncm-tx-ready? if
-        self poll-tx-frame if
-          \ taken, or refused as too large: either way it leaves the
-          \ queue, so one bad frame cannot block the ones behind it
-          ncm-send-frame drop
-          self retire-tx-frame
-        else
-          2drop
-        then
+        ncm-begin-tx-ntb
+        begin self usb-ncm-offer-tx-frame until
+        ncm-send-tx-ntb drop
       then
     then
   ;

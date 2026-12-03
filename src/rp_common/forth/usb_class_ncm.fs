@@ -41,6 +41,19 @@
 \   ncm-tx-ready?       ( -- ready? )
 \   ncm-link-up?        ( -- up? )
 \
+\ A block can carry several frames, and a transmit handler with more than
+\ one waiting should fill one rather than send each on its own:
+\
+\   ncm-begin-tx-ntb    ( -- )
+\   ncm-add-tx-datagram ( addr bytes -- consumed? )
+\   ncm-send-tx-ntb     ( -- sent? )
+\
+\ A false from ncm-add-tx-datagram means the frame will not fit in the
+\ block being built and should be offered to the next one; a frame it
+\ cannot carry at all is discarded rather than refused, so one bad frame
+\ cannot stall the queue behind it.  ncm-send-frame is these three in
+\ order, for a caller with a single frame.
+\
 \ Both handlers run on this driver's own task, not in the interrupt
 \ handler. A received frame's buffer is valid only for the duration of the
 \ handler call. ncm-send-frame returning false while ncm-tx-ready? is false
@@ -100,10 +113,17 @@ begin-module usb-class-ncm
   2048 constant ncm-ntb-min-size
 
   \ Largest NTB we will send to the host, and the largest we accept from
-  \ it.  Light use is assumed here, so one datagram per NTB is enough;
+  \ it.  The IN size holds several maximum length frames so that a burst
+  \ goes to the host as one transfer: a block costs the same USB overhead
+  \ whether it carries one frame or four, and on a full speed link that
+  \ overhead is most of the cost of a small frame.
   \ raising these costs RAM in the assembly buffers.
-  2048 constant ncm-ntb-in-max-size
+  6144 constant ncm-ntb-in-max-size
   2048 constant ncm-ntb-out-max-size
+
+  \ How many datagrams we will pack into one NTB sent to the host.  The
+  \ size above is the real limit; this only bounds the pointer table.
+  8 constant ncm-in-max-datagrams
 
   \ How many datagrams the host may pack into one NTB sent to us.  One
   \ keeps the receive path simple; it is a limit the host must respect.
@@ -211,6 +231,18 @@ begin-module usb-class-ncm
 
   \ NTB buffer for the frame being sent to the host
   ncm-ntb-in-max-size aligned-buffer: ncm-tx-ntb
+
+  \ Datagrams in the block being built, an offset and a length each.  They
+  \ are recorded here rather than written straight into the pointer table
+  \ because the table sits after the last datagram, so where it goes is
+  \ not known until the block is finished.
+  ncm-in-max-datagrams 2 * cells aligned-buffer: ncm-tx-entries
+
+  \ How many datagrams the block being built holds
+  variable ncm-tx-datagram-count
+
+  \ Where the last datagram in the block being built ends
+  variable ncm-tx-payload-end
 
   \ Sequence number of the next block we send
   variable ncm-tx-sequence
@@ -623,34 +655,101 @@ begin-module usb-class-ncm
 
   \ Round an offset up to the four byte boundary we told the host to
   \ expect a datagram pointer table on
-  : ncm-align-ndp ( offset -- offset )
+  : ncm-align4 ( offset -- offset )
     3 + [ 4 1- not ] literal and
   ;
 
-  \ Build a block around one Ethernet frame and return its total length,
-  \ or zero if it will not fit.  Layout is the header, the datagram, then
-  \ an aligned pointer table holding one entry and its terminator.
-  : ncm-build-tx-ntb { addr bytes -- block | 0 }
-    0 { block }
-    nth16-size bytes + ncm-align-ndp { ndp }
-    ndp ndp16-one-datagram-size + { total }
-    total ncm-ntb-in-max-size <= if
-      ncm-tx-ntb total 0 fill
-      NCM_NTH16_SIGNATURE ncm-tx-ntb nth16-signature +     !
-      nth16-size          ncm-tx-ntb nth16-header-length + uh!
-      ncm-tx-sequence @   ncm-tx-ntb nth16-sequence +      uh!
-      total               ncm-tx-ntb nth16-block-length +  uh!
-      ndp                 ncm-tx-ntb nth16-ndp-index +     uh!
-      addr ncm-tx-ntb nth16-size + bytes move
-      NCM_NDP16_SIGNATURE     ncm-tx-ntb ndp + ndp16-signature +   !
-      ndp16-one-datagram-size ncm-tx-ntb ndp + ndp16-length +      uh!
-      0                       ncm-tx-ntb ndp + ndp16-next-index +  uh!
-      nth16-size              ncm-tx-ntb ndp + ndp16-first-entry + uh!
-      bytes               ncm-tx-ntb ndp + ndp16-first-entry + 2 + uh!
-      \ the terminating entry is already zero from the fill
-      total to block
+  \ The length of a pointer table holding this many datagrams, including
+  \ the zero entry that terminates it
+  : ncm-ndp-length ( datagrams -- bytes )
+    1+ ndp16-entry-size * ndp16-first-entry +
+  ;
+
+  \ The largest block the host will take.  SET_NTB_INPUT_SIZE lets it ask
+  \ for less than we advertise, so the selected size bounds this, not the
+  \ constant.
+  : ncm-tx-limit ( -- bytes )
+    ncm-ntb-input-size @ ncm-ntb-in-max-size min
+  ;
+
+  \ Where a datagram added now would start
+  : ncm-tx-next-offset ( -- offset )
+    ncm-tx-payload-end @ ncm-align4
+  ;
+
+  \ Start a new block, discarding anything part built
+  : ncm-begin-tx-ntb ( -- )
+    0 ncm-tx-datagram-count !
+    nth16-size ncm-tx-payload-end !
+  ;
+
+  \ Is this a frame we can carry at all?
+  : ncm-datagram-valid? ( bytes -- valid? )
+    dup 0> swap ncm-max-segment-size <= and
+  ;
+
+  \ Would a datagram of this length still leave a block the host takes?
+  : ncm-datagram-fits? { bytes -- fits? }
+    ncm-tx-next-offset bytes + ncm-align4
+    ncm-tx-datagram-count @ 1+ ncm-ndp-length +
+    ncm-tx-limit <=
+  ;
+
+  \ Note a datagram in the block being built
+  : ncm-record-datagram { offset bytes -- }
+    ncm-tx-entries ncm-tx-datagram-count @ 2 * cells + { entry }
+    offset entry !
+    bytes  entry cell + !
+    1 ncm-tx-datagram-count +!
+  ;
+
+  \ Add a frame to the block being built, reporting whether it was taken
+  \ off the caller's hands.  A frame that is empty or too long is counted
+  \ and discarded, because leaving it queued would block the frames behind
+  \ it.  A false return means only that it will not fit in this block, and
+  \ it should be offered to the next one.
+  : ncm-add-tx-datagram { addr bytes -- consumed? }
+    bytes ncm-datagram-valid? not if
+      1 ncm-tx-oversize +!
+      true exit
     then
-    block
+    ncm-tx-datagram-count @ ncm-in-max-datagrams >= if false exit then
+    bytes ncm-datagram-fits? not if false exit then
+    ncm-tx-next-offset { offset }
+    addr ncm-tx-ntb offset + bytes move
+    offset bytes ncm-record-datagram
+    offset bytes + ncm-tx-payload-end !
+    1 ncm-tx-frames +!
+    bytes ncm-tx-frame-bytes +!
+    true
+  ;
+
+  \ Write one pointer table entry
+  : ncm-write-ndp-entry { table index -- }
+    ncm-tx-entries index 2 * cells + { entry }
+    table ndp16-first-entry + index ndp16-entry-size * + { dest }
+    entry @        dest     uh!
+    entry cell + @ dest 2 + uh!
+  ;
+
+  \ Write the pointer table of the block being built.  The entry that
+  \ terminates it is left zero by the caller's fill.
+  : ncm-write-tx-ndp { ndp -- }
+    ncm-tx-ntb ndp + { table }
+    NCM_NDP16_SIGNATURE              table ndp16-signature +  !
+    ncm-tx-datagram-count @ ncm-ndp-length
+                                     table ndp16-length +     uh!
+    0                                table ndp16-next-index + uh!
+    ncm-tx-datagram-count @ 0 ?do table i ncm-write-ndp-entry loop
+  ;
+
+  \ Write the block header of the block being built
+  : ncm-write-tx-nth { ndp total -- }
+    NCM_NTH16_SIGNATURE ncm-tx-ntb nth16-signature +     !
+    nth16-size          ncm-tx-ntb nth16-header-length + uh!
+    ncm-tx-sequence @   ncm-tx-ntb nth16-sequence +      uh!
+    total               ncm-tx-ntb nth16-block-length +  uh!
+    ndp                 ncm-tx-ntb nth16-ndp-index +     uh!
   ;
 
   \ Can a frame be handed over right now?
@@ -658,32 +757,40 @@ begin-module usb-class-ncm
     ncm-link-up? EP2-to-Host endpoint-busy? @ 0= and
   ;
 
-  \ Send one Ethernet frame to the host, reporting whether it was taken.
-  \ A false return while ncm-tx-ready? is false is back pressure, not a
-  \ failure: the caller should try again when the transmitter frees up.
+  \ Hand the block being built to the endpoint, reporting whether it went.
+  \ An empty block is not sent.  Only the pointer table is cleared first:
+  \ any padding between datagrams keeps whatever the last block left
+  \ there, which the host never reads, and clearing the whole buffer would
+  \ cost more than the frames themselves.
+  : ncm-send-tx-ntb ( -- sent? )
+    ncm-tx-datagram-count @ 0= if false exit then
+    ncm-tx-ready? not if false exit then
+    ncm-tx-next-offset ncm-align4 { ndp }
+    ndp ncm-tx-datagram-count @ ncm-ndp-length + { total }
+    ncm-tx-ntb ndp + total ndp - 0 fill
+    ndp total ncm-write-tx-nth
+    ndp ncm-write-tx-ndp
+    \ a block that is a whole number of packets long needs a zero length
+    \ packet to tell the host where it ends
+    total ncm-data-packet-size 1 - and 0= ncm-tx-zlp? !
+    1 ncm-tx-sequence +!
+    0 EP2-to-Host processed-bytes !
+    EP2-to-Host total ncm-tx-ntb usb-start-transfer-to-host
+    0 ncm-tx-datagram-count !
+    true
+  ;
+
+  \ Send one Ethernet frame to the host in a block of its own, reporting
+  \ whether it was taken.  For callers with a single frame to send; the
+  \ transmit handler fills a block with as many as are waiting instead.
   : ncm-send-frame { addr bytes -- sent? }
-    false { sent? }
-    bytes 0> bytes ncm-max-segment-size <= and if
-      ncm-tx-ready? if
-        addr bytes ncm-build-tx-ntb { total }
-        total if
-          \ a block that is a whole number of packets long needs a zero
-          \ length packet to tell the host where it ends
-          total ncm-data-packet-size 1 - and 0= ncm-tx-zlp? !
-          1 ncm-tx-sequence +!
-          1 ncm-tx-frames +!
-          bytes ncm-tx-frame-bytes +!
-          0 EP2-to-Host processed-bytes !
-          EP2-to-Host total ncm-tx-ntb usb-start-transfer-to-host
-          true to sent?
-        else
-          1 ncm-tx-oversize +!
-        then
-      then
+    ncm-tx-ready? if
+      ncm-begin-tx-ntb
+      addr bytes ncm-add-tx-datagram drop
+      ncm-send-tx-ntb
     else
-      1 ncm-tx-oversize +!
+      false
     then
-    sent?
   ;
 
   \ Data endpoint buffer completion, to the host.  A block is longer than
@@ -910,6 +1017,7 @@ begin-module usb-class-ncm
     ncm-notify-idle ncm-notify-state !
     0 ncm-rx-offset !
     0 ncm-tx-sequence !
+    ncm-begin-tx-ntb
     false ncm-tx-zlp? !
     0 ncm-frame-handler !
     0 ncm-tx-handler !

@@ -31,7 +31,9 @@ NDP16_ONE_DATAGRAM_SIZE = NDP16_FIRST_ENTRY + NDP16_ENTRY_SIZE * 2
 NCM_MAX_RX_NDPS = 8
 NCM_MAX_SEGMENT_SIZE = 1514
 NCM_DATA_PACKET_SIZE = 64
-NTB_IN_MAX = 2048
+NTB_IN_MAX = 6144
+IN_MAX_DATAGRAMS = 8
+NCM_NTB_MIN_SIZE = 2048
 NTB_OUT_MAX = 2048
 
 RX_BUFFER_SIZE = NTB_OUT_MAX
@@ -116,9 +118,14 @@ class Decoder:
         return next_ndp
 
     # : ncm-decode-rx-ntb
-    def decode(self, data, received=None):
+    #
+    # buffer_size is the receive buffer the block has to sit inside.  It
+    # defaults to ours, which is what the receive checks want; the
+    # transmit checks stand this in for the host and pass the size we
+    # advertise to it instead.
+    def decode(self, data, received=None, buffer_size=RX_BUFFER_SIZE):
         received = len(data) if received is None else received
-        buf = Buffer(data)
+        buf = Buffer(data, buffer_size)
         if not self.nth16_valid(buf, received):
             self.errors += 1
             return
@@ -138,13 +145,104 @@ class Decoder:
             guard -= 1
 
 
-# : ncm-align-ndp
+# : ncm-align4
 def align_ndp(off):
     return (off + 3) & ~3
 
 
-# : ncm-build-tx-ntb
+# : ncm-ndp-length
+def ndp_length(datagrams):
+    return NDP16_FIRST_ENTRY + NDP16_ENTRY_SIZE * (datagrams + 1)
+
+
+class TxBlock:
+    """The Forth transmit path: ncm-begin-tx-ntb, ncm-add-tx-datagram and
+    ncm-send-tx-ntb, which pack several datagrams into one block."""
+
+    def __init__(self, limit=NTB_IN_MAX, max_datagrams=IN_MAX_DATAGRAMS):
+        self.limit = limit
+        self.max_datagrams = max_datagrams
+        self.buf = bytearray(limit)
+        self.begin()
+
+    # : ncm-begin-tx-ntb
+    def begin(self):
+        self.entries = []
+        self.payload_end = NTH16_SIZE
+
+    # : ncm-tx-next-offset
+    def next_offset(self):
+        return align_ndp(self.payload_end)
+
+    # : ncm-datagram-valid?
+    def valid(self, length):
+        return 0 < length <= NCM_MAX_SEGMENT_SIZE
+
+    # : ncm-datagram-fits?
+    def fits(self, length):
+        ndp = align_ndp(self.next_offset() + length)
+        return ndp + ndp_length(len(self.entries) + 1) <= self.limit
+
+    # : ncm-add-tx-datagram -- returns consumed?
+    def add(self, frame):
+        if not self.valid(len(frame)):
+            return True
+        if len(self.entries) >= self.max_datagrams:
+            return False
+        if not self.fits(len(frame)):
+            return False
+        off = self.next_offset()
+        self.buf[off:off + len(frame)] = frame
+        self.entries.append((off, len(frame)))
+        self.payload_end = off + len(frame)
+        return True
+
+    # : ncm-send-tx-ntb
+    def send(self, sequence=0):
+        if not self.entries:
+            return None
+        ndp = align_ndp(self.next_offset())
+        total = ndp + ndp_length(len(self.entries))
+        b = self.buf
+        b[ndp:total] = bytes(total - ndp)
+        b[0:4] = NTH16_SIGNATURE.to_bytes(4, "little")
+        b[4:6] = NTH16_SIZE.to_bytes(2, "little")
+        b[6:8] = sequence.to_bytes(2, "little")
+        b[8:10] = total.to_bytes(2, "little")
+        b[10:12] = ndp.to_bytes(2, "little")
+        b[ndp:ndp + 4] = NDP16_SIGNATURE.to_bytes(4, "little")
+        b[ndp + 4:ndp + 6] = ndp_length(len(self.entries)).to_bytes(2, "little")
+        b[ndp + 6:ndp + 8] = (0).to_bytes(2, "little")
+        pos = ndp + NDP16_FIRST_ENTRY
+        for index, length in self.entries:
+            b[pos:pos + 2] = index.to_bytes(2, "little")
+            b[pos + 2:pos + 4] = length.to_bytes(2, "little")
+            pos += NDP16_ENTRY_SIZE
+        return bytes(b[:total])
+
+
+# : usb-ncm-pump-tx -- fill one block from a queue of frames
+def pump_tx(frames, sequence=0):
+    """Returns the block built and the frames left queued."""
+    block = TxBlock()
+    block.begin()
+    queue = list(frames)
+    while queue:
+        if not block.add(queue[0]):
+            break
+        queue.pop(0)
+    return block.send(sequence), queue
+
+
+# : ncm-send-frame
 def build_tx_ntb(frame, sequence=0):
+    block = TxBlock()
+    if not block.add(frame):
+        return None
+    return block.send(sequence)
+
+
+def build_tx_ntb_longhand(frame, sequence=0):
     ndp = align_ndp(NTH16_SIZE + len(frame))
     total = ndp + NDP16_ONE_DATAGRAM_SIZE
     if total > NTB_IN_MAX:
@@ -267,12 +365,70 @@ check("and that block is well within the buffer",
 print()
 
 print("the builder's own limit, which the size gate keeps out of reach:")
-# total = align4(12 + n) + 16 <= 2048, so n <= 2020
-check("2020 bytes is the last size that fits",
-      build_tx_ntb(bytes(2020)) is not None, True)
-check("2021 bytes does not fit", build_tx_ntb(bytes(2021)), None)
+# A block carries the header, the datagrams on four byte boundaries, then
+# the table: align4(12 + 1514) = 1528 a frame, so four maximum length
+# frames reach 6076 and the table takes it to 6104, inside 6144.
+check("a maximum length frame fits an empty block",
+      build_tx_ntb(frame(NCM_MAX_SEGMENT_SIZE)) is not None, True)
 check("the limit is above any frame the gate lets through",
-      2020 > NCM_MAX_SEGMENT_SIZE, True)
+      NTB_IN_MAX > NTH16_SIZE + NCM_MAX_SEGMENT_SIZE + ndp_length(1), True)
+
+full = [frame(NCM_MAX_SEGMENT_SIZE)] * 5
+block, left = pump_tx(full)
+d = Decoder()
+d.decode(block, buffer_size=NTB_IN_MAX)
+check("four maximum length frames go in one block",
+      (len(d.frames), d.errors), (4, 0))
+check("the fifth stays queued for the next block", len(left), 1)
+check("the block stays inside the limit", len(block) <= NTB_IN_MAX, True)
+
+print()
+print("transmit: several datagrams in one block")
+
+for sizes in ([60], [60, 60], [64, 128, 256], [60, 1514, 61, 1513],
+              [1, 2, 3, 5, 7, 11, 13, 17], [1514] * 4):
+    frames = [frame(n) for n in sizes]
+    block, left = pump_tx(frames)
+    d = Decoder()
+    d.decode(block, buffer_size=NTB_IN_MAX)
+    check(f"{len(sizes)} datagrams, sizes {sizes[:4]}{'...' if len(sizes) > 4 else ''}",
+          (d.frames, d.errors, left), (frames, 0, []))
+
+block, _ = pump_tx([frame(61), frame(62)])
+ndp = int.from_bytes(block[10:12], "little")
+check("the table lands on a four byte boundary", ndp % 4, 0)
+check("the block length matches what was built",
+      int.from_bytes(block[8:10], "little"), len(block))
+
+# more frames than the table is sized for, all small enough to fit by size
+many = [frame(60)] * (IN_MAX_DATAGRAMS + 3)
+block, left = pump_tx(many)
+d = Decoder()
+d.decode(block, buffer_size=NTB_IN_MAX)
+check("the table bound caps the datagrams in a block",
+      (len(d.frames), len(left)), (IN_MAX_DATAGRAMS, 3))
+
+# an unsendable frame must not stall the ones behind it
+block, left = pump_tx([frame(60), bytes(0), frame(61)])
+d = Decoder()
+d.decode(block, buffer_size=NTB_IN_MAX)
+check("an empty frame is dropped rather than refused",
+      (d.frames, left), ([frame(60), frame(61)], []))
+block, left = pump_tx([frame(60), frame(2000), frame(61)])
+d = Decoder()
+d.decode(block, buffer_size=NTB_IN_MAX)
+check("an oversized frame is dropped rather than refused",
+      (d.frames, left), ([frame(60), frame(61)], []))
+
+# the host may ask for less than we advertise
+small = TxBlock(limit=NCM_NTB_MIN_SIZE)
+small.begin()
+taken = 0
+while small.add(frame(NCM_MAX_SEGMENT_SIZE)):
+    taken += 1
+check("a host selected size bounds the block",
+      len(small.send()) <= NCM_NTB_MIN_SIZE, True)
+check("one maximum frame still fits the smallest block", taken, 1)
 print()
 
 print("segment and reassemble, as USB carries it:")

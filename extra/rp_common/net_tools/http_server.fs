@@ -104,7 +104,12 @@ begin-module net-http
     \ 23 KiB page took 46 of them, and a host that delays its
     \ acknowledgements makes each one cost far more than the link's own
     \ round trip time.
-    2048 constant out-buffer-size
+    \
+    \ This is a member, so the cost is per server task: at 4096 and three
+    \ tasks it is 12 KiB.  Raising it further buys less each time, the
+    \ round trips falling as the reciprocal, and the gain stops once the
+    \ host's window rather than the waiting is what limits the sender.
+    4096 constant out-buffer-size
 
     \ Close delay in ticks
     50000 constant close-delay

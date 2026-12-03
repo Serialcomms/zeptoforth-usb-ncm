@@ -115,7 +115,7 @@ begin-module net-http-files
 
   \ Matched to net-http's output buffer, so one read fills it once rather
   \ than flushing it four times
-  2048 constant file-buf-size
+  4096 constant file-buf-size
   file-buf-size buffer: file-buf
 
   : init-dir-entry ( -- ) <fat32-entry> dir-entry init-object ;

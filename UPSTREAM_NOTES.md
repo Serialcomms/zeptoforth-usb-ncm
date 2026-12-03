@@ -1,13 +1,17 @@
 # Notes for upstream
 
-Three defects found while bringing a new `<frame-interface>` (USB CDC-NCM)
-up against the existing stack on an RP2350. All are independent of the
-frame device and should reproduce on a Pico W.
+Defects found while bringing a new `<frame-interface>` (USB CDC-NCM) up
+against the existing stack on an RP2350. All are independent of the frame
+device and should reproduce on a Pico W.
 
-**All three were addressed upstream in 787b11f6, two of them completely**,
-for IPv6 as well as IPv4. What each item says below is the state before
-that commit, kept as the record of what was reported; the resolution is
-noted at the end of each.
+Items 1 to 3 were reported first and **were addressed upstream in 787b11f6,
+two of them completely**, for IPv6 as well as IPv4. What each of those
+items says below is the state before that commit, kept as the record of
+what was reported; the resolution is noted at the end of each.
+
+Item 4 was found afterwards, while measuring HTTP throughput over the NCM
+link, and is present in the current tree. It concerns TIME-WAIT rather than
+the connection paths the earlier items cover.
 
 ## 1. A TCP RST answering a SYN omits the ACK flag
 
@@ -152,6 +156,109 @@ spins without yielding. The failure is still silent: `start-server` returns
 normally and reports nothing when no endpoint was available. With defect 2
 fixed the pool now recovers on its own, so a silent failure is much less
 likely to be permanent, which makes this the least pressing of the three.
+
+## 4. TIME-WAIT re-sends an unsolicited ACK rather than answering a retransmitted FIN
+
+`extra/rp_common/net/net_ipv4.fs`, `refresh-time-wait`, with
+`add-time-wait` and `<time-wait>` alongside it.
+
+A connection that has completed its FIN exchange is copied into the
+time-wait list by `add-time-wait`. `refresh-time-wait` then walks that list
+and, for every entry not yet expired, builds a bare ACK from the stored
+sequence, acknowledgement and window values and sends it:
+
+```forth
+            time-wait time-wait-local-seq @
+            time-wait time-wait-ack @
+            time-wait time-wait-local-window @
+            TCP_ACK
+            time-wait time-wait-remote-mac-addr 2@
+            self send-ipv4-basic-tcp
+```
+
+The whole loop is gated on `time-wait-interval-timeout`, so this repeats
+every 250 ms (2500 tenths) until `time-wait-timeout` at 2.5 s (25000
+tenths) retires the entry.
+
+Nothing else reads the list. There is no lookup of an incoming segment
+against it anywhere in the input path, so the list is write-only apart from
+this timer.
+
+`extra/rp_common/net/net_ipv6.fs` has the same construction, with the two
+address fields added and `send-ipv6-basic-tcp` in place of
+`send-ipv4-basic-tcp`, and likewise no input-side lookup. Both stacks are
+affected and the suggested fix applies to each.
+
+### What it looks like on the wire
+
+With three successive `curl` fetches against the HTTP server, each
+connection closes correctly — the device sends FIN, the peer replies
+FIN/ACK, the device sends the final ACK — and each then produces this,
+every 250 ms, nine times before the entry ages out:
+
+```
+ 00:00:00.255588 IP 10.42.0.124.80 > 10.42.0.1.35488: Flags [.], ack 88, win 3000, length 0
+ 00:00:00.000120 IP 10.42.0.1.35488 > 10.42.0.124.80: Flags [R], seq 3784195397, win 0, length 0
+```
+
+The peer's reset is correct: it performed the second close, so on receiving
+the device's final ACK it moved to CLOSED and has no connection left to
+match. Each unsolicited ACK therefore draws one reset, and the resets are
+not acted on.
+
+With three connections closed the three sets interleave, and they interleave
+with live traffic — during the third fetch the device stops to service the
+two already-closed connections three times while a response is in flight.
+
+The entries do expire on schedule, and the endpoint itself has already gone
+to `TCP_CLOSED` and returned to the pool before any of this, so there is no
+endpoint leak: `time-wait-count` is 8 and independent of `max-endpoints`.
+
+### Why it is worth changing
+
+RFC 9293 §3.10.7.1, and RFC 793 §3.5 before it, has TIME-WAIT acknowledge
+an incoming segment and restart the 2×MSL timer — the ACK is a *response*
+to the peer retransmitting its FIN, not something emitted on a timer.
+
+The apparent purpose is to release a peer stuck in LAST-ACK after a lost
+final ACK, which it does without needing input-side state. But it does not
+cover the case it appears aimed at: a retransmitted FIN is never matched
+against the time-wait list, so the peer's retransmission is not answered
+from the stored values, and only a blindly timed ACK can coincide with it.
+
+The cost is paid per closed connection whether or not anything was lost:
+up to ten unsolicited ACKs and as many resets, nine of each in the capture
+above. Over a USB frame interface each is its
+own NTB with NTH16 and NDP16 framing and its own USB transfer, so the
+per-packet overhead dominates the 54-byte segment. A page fetching ten
+assets over ten connections adds roughly two hundred USB transfers carrying
+nothing.
+
+Two further points, both narrower:
+
+- The ACK carries the connection's old sequence numbers and can be sent up
+  to 2.5 s after close. A peer reusing the same four-tuple inside that
+  window receives it on the new connection, where RFC 5961 has it answered
+  with a challenge ACK or a reset.
+- The list holds 8 entries and `add-time-wait` advances
+  `time-wait-list-start` when full, so under load entries are discarded
+  with no indication.
+
+### Suggested fix
+
+Two parts, neither large:
+
+- Drop the `send-ipv4-basic-tcp` call from `refresh-time-wait`, leaving it
+  to expire entries only. The aging logic works unchanged without it:
+  `current` and `count` are both advanced before the expiry test, so the
+  `else` branch stores the correct front-of-list position.
+- On input, match the segment's four-tuple against the time-wait list
+  before treating it as belonging to no connection. On a match carrying
+  FIN, send the ACK from the stored values and reset that entry's
+  `time-wait-start-time`; on a match carrying RST, retire the entry.
+
+That makes the behaviour conformant, answers the lost-final-ACK case the
+timer is standing in for, and removes the packets.
 
 ## Not a defect, but easy to fall into
 

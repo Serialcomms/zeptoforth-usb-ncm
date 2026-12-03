@@ -3299,8 +3299,13 @@ begin-module net-ipv4
     ; define process-ipv4-ack-syn-received
     
     \ Process an IPv4 ACK packet in TCP_ESTABLISHED state
+    \ The wake is what lets a task blocked in send-tcp-endpoint's
+    \ wait-endpoint continue as soon as its data is acknowledged.  Without
+    \ it that task sleeps out send-check-interval every time it fills the
+    \ send window, whatever the actual round trip time.
     :noname { addr bytes endpoint self -- }
       addr bytes endpoint self process-ipv4-basic-ack
+      endpoint wake-endpoint
     ; define process-ipv4-ack-established
     
     \ Process an IPv4 ACK packet in TCP_FIN_WAIT_1 state
@@ -3319,8 +3324,11 @@ begin-module net-ipv4
     ; define process-ipv4-ack-fin-wait-2
     
     \ Process an IPv4 ACK packet in TCP_CLOSE_WAIT state
+    \ A server can still be sending here, so it needs the same wake as
+    \ TCP_ESTABLISHED above.
     :noname { addr bytes endpoint self -- }
       addr bytes endpoint self process-ipv4-basic-ack
+      endpoint wake-endpoint
     ; define process-ipv4-ack-close-wait
     
     \ Process an IPv4 ACK packet in TCP_LAST_ACK state

@@ -458,8 +458,17 @@ begin-module net-http
       ; define new
 
       \ Carry out EMIT
-      :noname { W^ c self -- }
-        c 1 self add-output
+      \ with-output only hooks emit, so type on a redirected output calls
+      \ this once per byte: a response served through type pays this for
+      \ every byte of the page.  Storing the byte where it goes avoids a
+      \ method dispatch into add-output and the one-byte move it would do
+      \ there.  out-buffer-offset is below out-buffer-size on entry, since
+      \ both this and add-output flush as soon as it reaches it.
+      :noname { c self -- }
+        self out-buffer-offset @ { offset }
+        c self out-buffer offset + c!
+        offset 1+ dup self out-buffer-offset !
+        out-buffer-size = if self send-output then
       ; define do-http-emit
 
       \ Carry out KEY

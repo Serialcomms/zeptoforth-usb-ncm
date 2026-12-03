@@ -114,6 +114,10 @@ begin-module usb-ncm-files
     true fs-built? !
   ;
 
+  \ The filesystem being served, for words outside this module that want to
+  \ work against the same one rather than build a second view of the store
+  : served-fs ( -- fs ) the-fs ;
+
   \ Serve the filesystem on the NCM interface
   : start-file-server ( -- )
     init-fs

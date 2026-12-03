@@ -9,9 +9,14 @@ two of them completely**, for IPv6 as well as IPv4. What each of those
 items says below is the state before that commit, kept as the record of
 what was reported; the resolution is noted at the end of each.
 
-Item 4 was found afterwards, while measuring HTTP throughput over the NCM
-link, and is present in the current tree. It concerns TIME-WAIT rather than
-the connection paths the earlier items cover.
+Items 4 to 6 were found afterwards, while measuring HTTP throughput over
+the NCM link, and are present in the current tree. They are independent of
+one another and of the connection paths the earlier items cover. Items 5
+and 6 each cost real time on every response; the measurements under them
+are from serving a 23 KiB file to `curl` over the NCM link on an RP2350 at
+150 MHz, with a packet capture on the host.
+
+A seventh section records an unexplained measurement rather than a defect.
 
 ## 1. A TCP RST answering a SYN omits the ACK flag
 
@@ -259,6 +264,178 @@ Two parts, neither large:
 
 That makes the behaviour conformant, answers the lost-final-ACK case the
 timer is standing in for, and removes the packets.
+
+## 5. An acknowledgement does not wake a sender waiting on it
+
+`extra/rp_common/net/net_ipv4.fs`, `process-ipv4-ack-established` and
+`process-ipv4-ack-close-wait`.
+
+`send-tcp-endpoint` sends every segment the window allows, and when
+`endpoint-send-ready?` goes false it waits:
+
+```forth
+      endpoint endpoint-timeout@
+      systick::systick-counter endpoint endpoint-timeout-start@ - -
+      send-check-interval max
+      endpoint swap [: task::timeout ! wait-endpoint ;] try
+```
+
+`wait-endpoint` takes `endpoint-sema`, and the timeout is at least
+`send-check-interval`, 250 tenths or 25 ms.
+
+The acknowledgement that releases it is handled by
+
+```forth
+    :noname { addr bytes endpoint self -- }
+      addr bytes endpoint self process-ipv4-basic-ack
+    ; define process-ipv4-ack-established
+```
+
+`process-ipv4-basic-ack` updates the send state through `endpoint-ack-in`,
+which takes the endpoint lock and calls `ack-packets`. Nothing gives
+`endpoint-sema`, so the waiting task is not woken. It sleeps out
+`send-check-interval` and then finds the data was acknowledged 24.8 ms
+earlier.
+
+`TCP_SYN_SENT`, `TCP_SYN_RECEIVED` and `TCP_LAST_ACK` all wake the
+endpoint by way of `put-ready-endpoint`. `TCP_ESTABLISHED` and
+`TCP_CLOSE_WAIT`, the two states a server sends from, do not.
+
+### Measured
+
+Serving the file with a 4096 byte output buffer, the peer acknowledged
+every segment within 0.13 ms with its window advertised at 65535, and
+successive 4 KiB writes still left 44 to 86 ms apart, of which `read-file`
+accounted for 12 ms. Page time was bimodal, clustering at 0.43 s and
+0.60 s across ten runs with almost nothing between: one `send-check-interval`
+sleep per write against two.
+
+Adding `endpoint wake-endpoint` to both handlers removed the bimodality
+and took the mean page time from 0.55 s to 0.45 s.
+
+### Suggested fix
+
+Give the semaphore in both handlers:
+
+```forth
+    :noname { addr bytes endpoint self -- }
+      addr bytes endpoint self process-ipv4-basic-ack
+      endpoint wake-endpoint
+    ; define process-ipv4-ack-established
+```
+
+`wake-endpoint` rather than `put-ready-endpoint`, so that an endpoint
+being driven without the endpoint process is not also marked pending. A
+wake with nobody waiting leaves the semaphore counted, so a later
+`wait-endpoint` returns at once; the send loop re-tests
+`endpoint-send-done?` and `endpoint-send-ready?` and waits again, which is
+the same tolerance `put-ready-endpoint` already relies on.
+
+## 6. Redirected output is written a byte at a time
+
+`extra/rp_common/net_tools/http_server.fs`, `do-http-emit`, and
+`with-output` in `src/common/forth/console.fs`.
+
+`with-output` hooks `emit`, `emit?` and `flush-console`. There is no hook
+for `type`, so `type` on a redirected output calls the emit hook once per
+byte, and a response served with `type` pays that for every byte of the
+page. The hook was
+
+```forth
+      :noname { W^ c self -- }
+        c 1 self add-output
+      ; define do-http-emit
+```
+
+so each byte cost a bound closure call, a `W^` local frame, a class method
+dispatch into `add-output`, and `add-output`'s own
+`begin ... while ... move ... repeat` loop, to move one byte.
+
+### Measured
+
+A packet capture puts the time between the 4 KiB writes of a page, not in
+the segments themselves. Subtracting the read, timed separately at 12 ms,
+leaves a constant **37 ms per 4096 byte chunk, about 9 us a byte**.
+
+Storing the byte where it goes instead:
+
+```forth
+      :noname { c self -- }
+        self out-buffer-offset @ { offset }
+        c self out-buffer offset + c!
+        offset 1+ dup self out-buffer-offset !
+        out-buffer-size = if self send-output then
+      ; define do-http-emit
+```
+
+took that to **21 ms per chunk, 5.1 us a byte**, reproducibly across every
+connection in a capture, and the page from 0.45 s to 0.365 s. The bound it
+relies on is the one `add-output` already keeps: `out-buffer-offset` is
+below `out-buffer-size` on entry, because both flush as soon as it reaches
+it.
+
+This also explains why raising `out-buffer-size` from 512 to 4096 helped
+less than the reduction in round trips suggested. The number of writes
+fell; the cost per byte did not move.
+
+### The rest of it
+
+5.1 us is still about 770 cycles for one `c!` and a compare, so what
+remains is the dispatch chain rather than the work: `type`'s loop, the
+`task-emit-hook` user variable, the closure call, the local frame. Removing
+that needs a way to hand over a buffer in one call, and there are two:
+
+- a block hook in `with-output`, alongside the emit hook; or
+- pass the server to URI handler xts, so a handler can call `add-output`
+  directly.
+
+The second was prototyped here by changing `serve-page` to call the
+handler as `( server -- )`, adding a public `http-type ( addr bytes server
+-- )`, and having `serve-file` write each buffer through it. **It showed no
+gain beyond the change above.** Measured over six connections in two
+captures, the mean gap per chunk went from 33.4 ms to 31.4 ms, against a
+spread between connections of about 6 ms. An earlier reading of 50 ms came
+from one favourable connection and does not hold up.
+
+So the cheap change is worth making and the interface change is not,
+on this evidence. It is recorded here only so the measurement is not
+repeated.
+
+## 7. One segment per round trip, cause not found
+
+Not a defect report. A measurement that is not explained by anything
+found in the source, recorded in case it is already understood.
+
+Over the NCM link a server sends one segment, waits for its
+acknowledgement, then sends the next. The capture is always strictly
+`segment, ack, segment, ack`, never several segments followed by several
+acknowledgements, on every connection.
+
+This is not the window. `out-packet-window` is taken from the incoming
+SYN, which advertised 64240, and `max-out-packets` is 16, so `send-packet?`
+permits fifteen more segments in flight than are observed. `put-buffer` on
+the frame interface's queue does not wait for the frame to be consumed; it
+spins on `poll-put-buffer` and returns as soon as there is queue space,
+and the queue is four deep.
+
+### Measured
+
+The cost is **8.2 ms per segment and independent of segment size.**
+Halving the output buffer from 4096 to 2048 keeps the bytes of a page the
+same, takes the segment count from about 18 to about 23, and the time
+inside the write from 147.5 ms to 186.4 ms: 8.2 and 8.1 ms a segment
+respectively, across a 2.2 times difference in segment size. So it is
+fixed overhead per segment, not checksum or copy work.
+
+Counters in the NCM driver confirm the sender never gets ahead: 33 frames
+in 33 transfer blocks for one page, so at no point were two frames queued
+together. The frame interface packs several datagrams into one USB
+transfer when it can, and it never can.
+
+Over 18 segments this is roughly 148 ms, about half the page time after
+items 5 and 6 are fixed. If the sender did keep the window full, the
+per-segment overhead would also be amortised across the datagrams of one
+USB transfer, so the two compound.
 
 ## Not a defect, but easy to fall into
 

@@ -67,6 +67,15 @@ begin-module block
     
     \ Saved sector for relocation
     variable saved-sector
+
+    \ The sector that satisfied the last lookup, or -1 for none.  Blocks are
+    \ written in order, so consecutive ids were written together and are
+    \ very likely to sit in the same sector: trying that one first turns a
+    \ scan of every sector into a scan of one, which is the difference
+    \ between reading a file at tens of kilobytes a second and at the speed
+    \ of the flash.  It is only a guess, and a miss costs one sector's worth
+    \ of scanning before the full search runs as before.
+    variable last-found-sector
     
     \ Get the sector index of an address
     : sector-index ( addr -- index ) qspi-base - sector-size / ;
@@ -151,9 +160,17 @@ begin-module block
 
     \ Find a block by block id, or return 0 if none is found
     : find-block ( id -- addr|0 )
+      dup last-found-sector @ dup -1 <> if
+	find-sector-block ?dup if nip exit then
+      else
+	2drop
+      then
       0 begin
 	next-new-sector dup -1 <> if
-	  2dup find-sector-block ?dup if nip nip true else
+	  2dup find-sector-block ?dup if
+	    over last-found-sector !
+	    nip nip true
+	  else
 	    1+ false
 	  then
 	else
@@ -430,6 +447,7 @@ begin-module block
   
   \ Initialize blocks
   : init-block ( -- )
+    -1 last-found-sector !
     discover-free-count discover-old-count find-saved-sector
   ;
 

@@ -186,8 +186,15 @@ begin-module iperf
         bytes 0> if
           start 0= if systick-counter to start then
           bytes +to received
-          endpoint intf endpoint-done
         then
+        \ Every wake must be acknowledged, not only one that brought data.
+        \ wait-ready-endpoint blocks on endpoint-queue-sema, and
+        \ put-ready-endpoint gives that semaphore only when the endpoint
+        \ was not already pending.  endpoint-done is what clears pending,
+        \ so skipping it on a wake with nothing to read - the handshake,
+        \ for one - leaves the endpoint pending for good and no later
+        \ arrival ever wakes the waiter again.
+        endpoint intf endpoint-done
         endpoint endpoint-tcp-state@ receiving? not
       until
       received
@@ -241,7 +248,7 @@ begin-module iperf
           ." pass " passes .
           ." state " state .
           ." bytes " bytes . cr
-          bytes 0> if endpoint intf endpoint-done then
+          endpoint intf endpoint-done
           1 +to passes
           state receiving? not passes 20 >= or
         until

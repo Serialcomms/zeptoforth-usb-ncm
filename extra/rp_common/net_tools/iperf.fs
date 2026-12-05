@@ -35,7 +35,11 @@
 \
 \ then on the device, with the host's address and a duration in seconds:
 \
+\   net-misc import
 \   10 42 0 1 make-ipv4-addr 10 usb-ncm-net::my-interface @ iperf::iperf-tx
+\
+\ make-ipv4-addr is in net-misc, which the console does not import by
+\ default; qualify it as net-misc::make-ipv4-addr instead if preferred.
 \
 \ Receive, which is the device receiving.  On the device:
 \
@@ -143,9 +147,14 @@ begin-module iperf
 
     \ Write until the time is up, returning what was written.  Each send
     \ waits for the data to be taken, so this paces itself.
-    : stream-out { endpoint intf ticks -- bytes elapsed }
-      systick-counter { start }
-      0 { sent }
+    \
+    \ Every local is declared at the head of the word.  A declaration
+    \ inside a loop or inside one arm of a conditional leaves the frame
+    \ laid out differently along different paths, and the word faults on
+    \ the way out.
+    : stream-out ( endpoint intf ticks -- bytes elapsed )
+      0 0 { endpoint intf ticks start sent }
+      systick-counter to start
       begin
         iperf-buffer iperf-buffer-size endpoint intf send-tcp-endpoint
         iperf-buffer-size +to sent
@@ -157,12 +166,11 @@ begin-module iperf
     \ Read and discard until the peer closes, returning what arrived.  The
     \ clock starts on the first byte rather than on the accept, so that
     \ waiting for the host to be run does not count as transfer time.
-    : stream-in { endpoint intf -- bytes elapsed }
-      0 { received }
-      0 { start }
+    : stream-in ( endpoint intf -- bytes elapsed )
+      0 0 0 0 { endpoint intf received start addr bytes }
       begin
         endpoint intf wait-ready-endpoint
-        endpoint endpoint-rx-data@ { addr bytes }
+        endpoint endpoint-rx-data@ to bytes to addr
         bytes 0> if
           start 0= if systick-counter to start then
           bytes +to received
@@ -171,7 +179,7 @@ begin-module iperf
         endpoint endpoint-tcp-state@ TCP_ESTABLISHED <>
       until
       received
-      start ?dup if systick-counter swap - else 0 then
+      start 0= if 0 else systick-counter start - then
     ;
 
     \ Send the header, then the stream
@@ -186,30 +194,34 @@ begin-module iperf
 
   \ Send to an iperf server on the host for this many seconds.  Start
   \ "iperf -s" on the host first.
-  : iperf-tx { host-addr seconds intf -- }
+  : iperf-tx ( host-addr seconds intf -- )
+    0 0 { host-addr seconds intf endpoint allocated? }
+    intf 0= if ." no interface: bring the link up first" cr exit then
     fill-buffer
     iperf-src-port host-addr iperf-port intf
-    allocate-tcp-connect-ipv4-endpoint if
-      { endpoint }
+    allocate-tcp-connect-ipv4-endpoint to allocated? to endpoint
+    allocated? if
       endpoint intf seconds run-client
       endpoint intf close-tcp-endpoint
     else
-      drop ." could not connect to the host" cr
+      ." could not connect to the host" cr
     then
   ;
 
   \ Accept one connection from an iperf client on the host and discard
   \ what it sends.  Run "iperf -c <device> -t 10" on the host once this is
   \ waiting.
-  : iperf-rx { intf -- }
-    iperf-port intf allocate-tcp-listen-endpoint if
-      { endpoint }
+  : iperf-rx ( intf -- )
+    0 0 0 0 { intf endpoint allocated? bytes elapsed }
+    intf 0= if ." no interface: bring the link up first" cr exit then
+    iperf-port intf allocate-tcp-listen-endpoint to allocated? to endpoint
+    allocated? if
       ." waiting for a client on port " iperf-port . cr
-      endpoint intf stream-in
-      ." received " .rate
+      endpoint intf stream-in to elapsed to bytes
+      ." received " bytes elapsed .rate
       endpoint intf close-tcp-endpoint
     else
-      drop ." could not listen on port " iperf-port . cr
+      ." could not listen on port " iperf-port . cr
     then
   ;
 

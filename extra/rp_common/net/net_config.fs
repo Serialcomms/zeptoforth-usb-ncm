@@ -46,7 +46,19 @@ begin-module net-config
   1500 constant fragment-buf-size
 
   \ The maximum IP endpoint in size
-  3000 constant max-endpoint-in-size
+  \ The receive buffer an endpoint holds, which is also the window it
+  \ advertises, so it sets how much a peer may have in flight and with it
+  \ the throughput of a receive on a link of any latency.
+  \
+  \ At 3000 a device receiving an iperf2 test over USB CDC-NCM reached
+  \ 217 KB/s, which is one window per 13.8 ms: round trip bound, not
+  \ processing bound.  The host used a 16 KB window for the same test.
+  \
+  \ This costs max-endpoints times itself in RAM, so 48 KB here against
+  \ 12 KB at 3000.  It is also bounded by max-in-packets: at 1460 bytes a
+  \ segment this is 8 of the 16 available, and raising it much further
+  \ means raising those too.
+  12000 constant max-endpoint-in-size
 
   \ The maximum fragment unit count
   fragment-buf-size 8 align 8 / constant max-fragment-units

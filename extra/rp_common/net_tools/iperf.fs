@@ -208,6 +208,39 @@ begin-module iperf
     then
   ;
 
+  \ As iperf-rx, but reporting what the loop sees on each pass and
+  \ stopping after a fixed number of them.  A capture showing the receive
+  \ window shrink to zero and stay there says the data is arriving and not
+  \ being consumed, which can be the wait never returning, the read
+  \ reporting nothing, or the consume not retiring anything.  This tells
+  \ the three apart, and it cannot block indefinitely.
+  : iperf-rx-debug ( intf -- )
+    0 0 0 0 0 0 { intf endpoint allocated? passes state bytes addr }
+    intf 0= if
+      ." no interface: bring the link up first" cr
+    else
+      iperf-port intf allocate-tcp-listen-endpoint to allocated? to endpoint
+      allocated? if
+        ." waiting for a client on port " iperf-port . cr
+        begin
+          endpoint intf wait-ready-endpoint
+          endpoint endpoint-tcp-state@ to state
+          endpoint endpoint-rx-data@ to bytes to addr
+          ." pass " passes .
+          ." state " state .
+          ." bytes " bytes . cr
+          bytes 0> if endpoint intf endpoint-done then
+          1 +to passes
+          passes 20 >=
+        until
+        endpoint intf close-tcp-endpoint
+        ." stopped after " passes . ." passes" cr
+      else
+        ." could not listen on port " iperf-port . cr
+      then
+    then
+  ;
+
   \ Accept one connection from an iperf client on the host and discard
   \ what it sends.  Run "iperf -c <device> -t 10" on the host once this is
   \ waiting.

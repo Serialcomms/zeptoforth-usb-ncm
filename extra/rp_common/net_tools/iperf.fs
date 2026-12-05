@@ -163,6 +163,18 @@ begin-module iperf
       sent systick-counter start -
     ;
 
+    \ Can this connection still deliver more data?
+    \
+    \ A listening endpoint wakes in TCP_SYN_RECEIVED on its way to
+    \ TCP_ESTABLISHED, with nothing yet to read, so a loop that stops as
+    \ soon as the state is not TCP_ESTABLISHED quits during the handshake
+    \ and consumes nothing at all.  The receive window then fills and never
+    \ reopens, which looks like a stalled transfer rather than a loop that
+    \ has already finished.
+    : receiving? ( state -- receiving? )
+      dup TCP_SYN_RECEIVED = swap TCP_ESTABLISHED = or
+    ;
+
     \ Read and discard until the peer closes, returning what arrived.  The
     \ clock starts on the first byte rather than on the accept, so that
     \ waiting for the host to be run does not count as transfer time.
@@ -176,7 +188,7 @@ begin-module iperf
           bytes +to received
           endpoint intf endpoint-done
         then
-        endpoint endpoint-tcp-state@ TCP_ESTABLISHED <>
+        endpoint endpoint-tcp-state@ receiving? not
       until
       received
       start 0= if 0 else systick-counter start - then
@@ -231,7 +243,7 @@ begin-module iperf
           ." bytes " bytes . cr
           bytes 0> if endpoint intf endpoint-done then
           1 +to passes
-          passes 20 >=
+          state receiving? not passes 20 >= or
         until
         endpoint intf close-tcp-endpoint
         ." stopped after " passes . ." passes" cr

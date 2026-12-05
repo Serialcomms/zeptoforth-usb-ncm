@@ -54,11 +54,17 @@ begin-module net-config
   \ 217 KB/s, which is one window per 13.8 ms: round trip bound, not
   \ processing bound.  The host used a 16 KB window for the same test.
   \
-  \ This costs max-endpoints times itself in RAM, so 48 KB here against
-  \ 12 KB at 3000.  It is also bounded by max-in-packets: at 1460 bytes a
-  \ segment this is 8 of the 16 available, and raising it much further
-  \ means raising those too.
-  12000 constant max-endpoint-in-size
+  \ This costs max-endpoints times itself in RAM: 12 KB at 3000, 24 KB
+  \ here, 48 KB at 12000.  It is also bounded by max-in-packets, 16: at
+  \ 1460 bytes a segment 12000 needs 8 of them and 3000 needs 2.
+  \
+  \ 12000 advertised correctly and moved data, then hung the board after a
+  \ run.  6000 is half the extra RAM and still double the window, which
+  \ separates the two questions: whether the window is what limits a
+  \ receive, and whether 12000 asks for more than there is.  If this is
+  \ stable and roughly doubles the rate, the first is answered yes and the
+  \ hang belongs to the size rather than to the idea.
+  6000 constant max-endpoint-in-size
 
   \ The maximum fragment unit count
   fragment-buf-size 8 align 8 / constant max-fragment-units

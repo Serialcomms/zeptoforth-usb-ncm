@@ -119,17 +119,20 @@ begin-module usb-ncm-frame
   \
   \ With this, the stage after handoff is the stack's own processing of a
   \ frame, and rest becomes the wait for the host's next one.
+  \ Not cleared here: a store executed at load time rather than inside a
+  \ definition failed to load in this module, so the total starts at
+  \ whatever the loader left in that RAM.  usb-ncm-stage-clear sets it,
+  \ and it has to be called before a run regardless.
   variable usb-ncm-stage-process
-  0 usb-ncm-stage-process !
 
   \ Report it alongside the class driver's own totals
   : usb-ncm-stage-report. ( -- )
-    usb-class-ncm::ncm-stage-report.
+    ncm-stage-report.
     ." process " usb-ncm-stage-process @ . ." tenths of a ms" cr
   ;
 
   : usb-ncm-stage-clear ( -- )
-    usb-class-ncm::ncm-stage-clear
+    ncm-stage-clear
     0 usb-ncm-stage-process !
   ;
 

@@ -19,7 +19,7 @@
 \ SOFTWARE.
 
 \ FILE     extra/rp_common/usb_ncm/usb_ncm_frame.fs
-\ VERSION  V01  2026-12-06
+\ VERSION  V02  2026-12-06
 \
 \ grep VERSION for the copy on disk, and usb-ncm-frame-version on the
 \ console for the copy actually loaded.  Those are different questions: a
@@ -51,6 +51,7 @@ begin-module usb-ncm-frame
   frame-interface import
   buffer-queue import
   usb-class-ncm import
+  systick import
 
   begin-module usb-ncm-frame-internal
 
@@ -138,18 +139,74 @@ begin-module usb-ncm-frame
   \ can answer it, and a wrong answer here explains more than a capture
   \ will.
   : usb-ncm-frame-version ( -- )
-    ." usb_ncm_frame V01 2026-12-06" cr
+    ." usb_ncm_frame V02 2026-12-06" cr
+  ;
+
+  \ MEASUREMENT: where a transmitted frame's time goes, as far as it can
+  \ be followed without touching the class driver.
+  \
+  \ Transmit is what both directions wait on: a segment costs 8.2 ms to
+  \ put on the wire regardless of its size, and a receive cannot outrun
+  \ its own acknowledgements, which go out this way.
+  \
+  \ Each interval is anchored to its own start, rather than to whatever
+  \ marked last as the receive stages are.  The receive version only
+  \ works because an idle filter covers for three execution contexts
+  \ sharing one timestamp; the sender task, the class task and the
+  \ interrupt interleave here too, and anchoring removes the problem
+  \ instead of filtering its symptoms.
+  \
+  \ Two of the four points on the path are reachable from here: zeptoIP
+  \ handing a frame over, and the class task picking it up and handing it
+  \ to USB.  The completion interrupt is in the class driver and would
+  \ need a rebuild, so the USB transfer itself is not measured and shows
+  \ up only as whatever these two do not account for.
+  variable tx-t-put
+  variable tx-t-pump
+  variable tx-queue-time
+  variable tx-build-time
+  variable tx-frames-marked
+
+  \ zeptoIP has handed us a frame
+  : mark-tx-put ( -- )
+    systick-counter tx-t-put !
+  ;
+
+  \ The class task has taken it off the queue
+  : mark-tx-pump ( -- )
+    systick-counter { now }
+    tx-t-put @ ?dup if now swap - tx-queue-time +! then
+    now tx-t-pump !
+  ;
+
+  \ The block holding it has gone to the endpoint
+  : mark-tx-sent ( -- )
+    systick-counter { now }
+    tx-t-pump @ ?dup if
+      now swap - tx-build-time +!
+      1 tx-frames-marked +!
+    then
+    0 tx-t-pump !
   ;
 
   \ Report it alongside the class driver's own totals
   : usb-ncm-stage-report. ( -- )
     ncm-stage-report.
     ." process " usb-ncm-stage-process @ . ." tenths of a ms" cr
+    ." tx frames " tx-frames-marked @ .
+    ." queue "     tx-queue-time @ .
+    ." build "     tx-build-time @ .
+    ." tenths of a ms" cr
   ;
 
   : usb-ncm-stage-clear ( -- )
     ncm-stage-clear
     0 usb-ncm-stage-process !
+    0 tx-t-put !
+    0 tx-t-pump !
+    0 tx-queue-time !
+    0 tx-build-time !
+    0 tx-frames-marked !
   ;
 
   \ Take a frame the host sent us.  This runs on the class driver's task.
@@ -172,6 +229,8 @@ begin-module usb-ncm-frame
   \ take stays queued for the next block.
   : usb-ncm-offer-tx-frame { self -- done? }
     self poll-tx-frame if
+      \ MEASUREMENT: the class task taking it off the queue
+      mark-tx-pump
       ncm-add-tx-datagram
       dup if self retire-tx-frame then
       not
@@ -192,6 +251,8 @@ begin-module usb-ncm-frame
         ncm-begin-tx-ntb
         begin self usb-ncm-offer-tx-frame until
         ncm-send-tx-ntb drop
+        \ MEASUREMENT: the block has gone to the endpoint
+        mark-tx-sent
       then
     then
   ;
@@ -294,6 +355,8 @@ begin-module usb-ncm-frame
     \ Put a frame to transmit
     :noname ( addr bytes self -- )
       { self }
+      \ MEASUREMENT: zeptoIP handing a frame over
+      mark-tx-put
       self usb-ncm-tx-queue put-buffer
       ncm-kick-tx
     ; define put-tx-frame

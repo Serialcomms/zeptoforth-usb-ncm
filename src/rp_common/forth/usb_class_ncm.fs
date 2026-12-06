@@ -254,13 +254,9 @@ begin-module usb-class-ncm
   \ the register is only compared against it.
   variable ncm-rx-next-buffer
 
-  \ How often the hardware's view of which buffer to handle disagreed
-  \ with the line above.  Expected to stay at zero.
-  variable ncm-rx-buffer-mismatch
-
-  \ How often a drain stopped on its own limit rather than on an empty
-  \ buffer.  Expected to stay at zero; if it does not, the limits below
-  \ are wrong.
+  \ How often a drain stopped on its own limit with a buffer still
+  \ waiting.  Stopping on the limit with nothing left to take is the
+  \ ordinary way a drain of exactly its limit ends and is not counted.
   variable ncm-rx-drain-full
 
   \ NTB buffer for the frame being sent to the host
@@ -353,9 +349,16 @@ begin-module usb-class-ncm
   \ reported 32.9 s of stages across a 10.4 s transfer.
   1000 constant ncm-stage-idle-ticks
 
+  \ Marking a stage reads the system tick and does arithmetic, and the
+  \ receive mark runs once per packet, which is 24 times a frame.  That
+  \ is now a measurable part of what is being measured, so it can be
+  \ turned off without rebuilding: set this to false, run, and compare.
+  variable ncm-stage-on?
+
   \ Add the interval since the previous mark to this total, unless the link
   \ was idle across it
   : ncm-stage! { accum -- }
+    ncm-stage-on? @ 0= if exit then
     systick::systick-counter { now }
     ncm-stage-last @ ?dup if
       now swap - { elapsed }
@@ -758,17 +761,6 @@ begin-module usb-class-ncm
     ncm-rx-next-buffer @ 1+ 1 and ncm-rx-next-buffer !
   ;
 
-  \ Note any disagreement with the hardware over whose turn it is.  This
-  \ is only meaningful with a packet actually waiting: between packets
-  \ software has moved on to the next buffer and the hardware has not
-  \ filled it yet, so the two differ in ordinary running.  It is called
-  \ from ncm-take-rx-buffer, which only runs on a filled buffer.
-  : ncm-check-rx-buffer ( -- )
-    EP2-to-Pico endpoint-buffer-to-handle ncm-rx-next-buffer @ <> if
-      1 ncm-rx-buffer-mismatch +!
-    then
-  ;
-
   \ Is the buffer whose turn it is filled, and which one is it.
   \
   \ A held buffer means a block is complete and waiting for the task, and
@@ -799,7 +791,6 @@ begin-module usb-class-ncm
   \ gave at the end of a block, without the per packet cost inside one.
   : ncm-take-rx-buffer ( buffer -- more? )
     0 { buffer bytes }
-    ncm-check-rx-buffer
     buffer EP2-to-Pico endpoint-buffer-length to bytes
     buffer EP2-to-Pico endpoint-buffer-address bytes ncm-append-rx-packet if
       bytes ncm-rx-ntb-complete? if
@@ -840,8 +831,9 @@ begin-module usb-class-ncm
           drop false
         then
       else
-        1 ncm-rx-drain-full +!
-        false
+        \ out of turns: only a fault if there was more to take
+        ncm-rx-buffer-waiting? if 1 ncm-rx-drain-full +! then
+        drop false
       then
     while
     repeat
@@ -1220,7 +1212,6 @@ begin-module usb-class-ncm
     \ Both of these are expected to stay at zero.  A buffer mismatch says
     \ the hardware disagrees with the software over whose turn it is, and
     \ a full drain says a drain stopped on its own limit.
-    ." buffer mismatch:  " ncm-rx-buffer-mismatch @ . cr
     ." drains at limit:  " ncm-rx-drain-full @ . cr
   ;
 
@@ -1261,8 +1252,8 @@ begin-module usb-class-ncm
     0 ncm-rx-offset !
     0 ncm-rx-next-buffer !
     -1 ncm-rx-stalled-buffer !
-    0 ncm-rx-buffer-mismatch !
     0 ncm-rx-drain-full !
+    true ncm-stage-on? !
     0 ncm-tx-sequence !
     ncm-begin-tx-ntb
     false ncm-tx-zlp? !

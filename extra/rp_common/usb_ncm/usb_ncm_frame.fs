@@ -19,7 +19,7 @@
 \ SOFTWARE.
 
 \ FILE     extra/rp_common/usb_ncm/usb_ncm_frame.fs
-\ VERSION  V03  2026-12-06
+\ VERSION  V04  2026-12-06
 \
 \ grep VERSION for the copy on disk, and usb-ncm-frame-version on the
 \ console for the copy actually loaded.  Those are different questions: a
@@ -139,15 +139,20 @@ begin-module usb-ncm-frame
   \ can answer it, and a wrong answer here explains more than a capture
   \ will.
   : usb-ncm-frame-version ( -- )
-    ." usb_ncm_frame V03 2026-12-06" cr
+    ." usb_ncm_frame V04 2026-12-06" cr
   ;
 
   \ MEASUREMENT: where a transmitted frame's time goes, as far as it can
   \ be followed without touching the class driver.
   \
-  \ Transmit is what both directions wait on: a segment costs 8.2 ms to
-  \ put on the wire regardless of its size, and a receive cannot outrun
-  \ its own acknowledgements, which go out this way.
+  \ Transmit is what a receive waits on, because it cannot outrun its own
+  \ acknowledgements and those go out this way.  The 8.2 ms a segment
+  \ measured earlier was almost all waiting, not cost.
+  \
+  \ Each stage counts its own intervals.  The transmit handler runs twice
+  \ per frame -- once for the frame, once more on completion with the
+  \ queue already empty -- so a single counter divides three stages by
+  \ the wrong denominator and the per-frame figures come out mixed.
   \
   \ Each interval is anchored to its own start, rather than to whatever
   \ marked last as the receive stages are.  The receive version only
@@ -165,9 +170,12 @@ begin-module usb-ncm-frame
   variable tx-t-pump
   variable tx-t-filled
   variable tx-queue-time
+  variable tx-queue-count
   variable tx-fill-time
+  variable tx-fill-count
   variable tx-send-time
-  variable tx-frames-marked
+  variable tx-send-count
+  variable tx-pumps-empty
 
   \ zeptoIP has handed us a frame
   : mark-tx-put ( -- )
@@ -177,27 +185,41 @@ begin-module usb-ncm-frame
   \ The class task has taken it off the queue
   : mark-tx-pump ( -- )
     systick-counter { now }
-    tx-t-put @ ?dup if now swap - tx-queue-time +! then
+    tx-t-put @ ?dup if
+      now swap - tx-queue-time +!
+      1 tx-queue-count +!
+    then
+    0 tx-t-put !
     now tx-t-pump !
   ;
 
   \ The block is built and about to be submitted.  Splitting here says
   \ whether the cost is assembling the block or handing it to the
-  \ endpoint: 0.58 ms for a 60 byte acknowledgement was more than reading
-  \ either path accounts for, and guessing which has been unreliable.
+  \ endpoint.
+  \
+  \ A pump cycle that found nothing queued is counted and left
+  \ unanchored, so the send stage below charges only cycles that carried
+  \ a frame.  ncm-send-tx-ntb returns at once on an empty block, and
+  \ averaging that early return in with real sends understates the real
+  \ ones by half.
   : mark-tx-filled ( -- )
     systick-counter { now }
-    tx-t-pump @ ?dup if now swap - tx-fill-time +! then
-    now tx-t-filled !
+    tx-t-pump @ ?dup if
+      now swap - tx-fill-time +!
+      1 tx-fill-count +!
+      now tx-t-filled !
+    else
+      1 tx-pumps-empty +!
+      0 tx-t-filled !
+    then
     0 tx-t-pump !
   ;
 
   \ The block has gone to the endpoint
   : mark-tx-sent ( -- )
-    systick-counter { now }
     tx-t-filled @ ?dup if
-      now swap - tx-send-time +!
-      1 tx-frames-marked +!
+      systick-counter swap - tx-send-time +!
+      1 tx-send-count +!
     then
     0 tx-t-filled !
   ;
@@ -206,11 +228,10 @@ begin-module usb-ncm-frame
   : usb-ncm-stage-report. ( -- )
     ncm-stage-report.
     ." process " usb-ncm-stage-process @ . ." tenths of a ms" cr
-    ." tx frames " tx-frames-marked @ .
-    ." queue "     tx-queue-time @ .
-    ." fill "      tx-fill-time @ .
-    ." send "      tx-send-time @ .
-    ." tenths of a ms" cr
+    ." tx queue " tx-queue-time @ . ." over " tx-queue-count @ . cr
+    ." tx fill "  tx-fill-time @ .  ." over " tx-fill-count @ . cr
+    ." tx send "  tx-send-time @ .  ." over " tx-send-count @ . cr
+    ." tenths of a ms, empty pumps " tx-pumps-empty @ . cr
   ;
 
   : usb-ncm-stage-clear ( -- )
@@ -220,9 +241,12 @@ begin-module usb-ncm-frame
     0 tx-t-pump !
     0 tx-t-filled !
     0 tx-queue-time !
+    0 tx-queue-count !
     0 tx-fill-time !
+    0 tx-fill-count !
     0 tx-send-time !
-    0 tx-frames-marked !
+    0 tx-send-count !
+    0 tx-pumps-empty !
   ;
 
   \ Take a frame the host sent us.  This runs on the class driver's task.

@@ -313,6 +313,7 @@ begin-module usb-class-ncm
   variable ncm-stage-handoff
   variable ncm-stage-rest
   variable ncm-stage-frames
+  variable ncm-stage-idles
 
   \ variable does not clear its storage, and after a load that storage
   \ holds whatever the loader left there
@@ -322,11 +323,27 @@ begin-module usb-class-ncm
   0 ncm-stage-handoff !
   0 ncm-stage-rest !
   0 ncm-stage-frames !
+  0 ncm-stage-idles !
 
-  \ Add the interval since the previous mark to this total
+  \ Longer than this and the gap was the link sitting idle between
+  \ transfers, not a stage of one frame's passage.  A stage of a frame runs
+  \ to a few milliseconds, so 100 ms separates the two with room to spare.
+  \ Without this the totals collect the wait for a connection: a first run
+  \ reported 32.9 s of stages across a 10.4 s transfer.
+  1000 constant ncm-stage-idle-ticks
+
+  \ Add the interval since the previous mark to this total, unless the link
+  \ was idle across it
   : ncm-stage! { accum -- }
     systick::systick-counter { now }
-    ncm-stage-last @ ?dup if now swap - accum +! then
+    ncm-stage-last @ ?dup if
+      now swap - { elapsed }
+      elapsed ncm-stage-idle-ticks < if
+        elapsed accum +!
+      else
+        1 ncm-stage-idles +!
+      then
+    then
     now ncm-stage-last !
   ;
 
@@ -337,7 +354,7 @@ begin-module usb-class-ncm
     ." decode "  ncm-stage-decode @ .
     ." handoff " ncm-stage-handoff @ .
     ." rest "    ncm-stage-rest @ .
-    ." tenths of a ms" cr
+    ." tenths of a ms, idle gaps " ncm-stage-idles @ . cr
   ;
 
   \ Start again
@@ -348,6 +365,7 @@ begin-module usb-class-ncm
     0 ncm-stage-handoff !
     0 ncm-stage-rest !
     0 ncm-stage-frames !
+    0 ncm-stage-idles !
   ;
 
   variable ncm-rx-event

@@ -56,6 +56,43 @@ is half a millisecond. The remaining 76% is waiting, and since zeptoIP
 acknowledges every frame rather than every second one, that wait contains
 a transmit.
 
+## Where a transmitted frame's time goes
+
+Same run, 2016 transmitted frames against 2019 received: zeptoIP
+acknowledges every frame, so each one received produces one sent.
+
+| stage | per frame | |
+| --- | --- | --- |
+| queue | 0.60 ms | zeptoIP handing it over to the class task taking it |
+| build | 0.58 ms | assembling the block and submitting it to the endpoint |
+
+Only two of the four points on the path are reachable without rebuilding
+the kernel, so the USB transfer itself is not included.
+
+Device-side work across both directions is therefore 2.38 ms of a 5.08 ms
+per-frame budget, 47%, where before the transmit side was measured it
+looked like 23%.
+
+### This corrects the 8.2 ms figure
+
+The HTTP work measured 8.2 ms a segment transmitting, independent of
+segment size, and that was read as the cost of putting a frame on the
+wire. It is not. The device-side cost of a transmit is 1.18 ms; the rest
+of the 8.2 ms was waiting.
+
+So the transmit path is not slow in the way the earlier note implies. The
+transmit problem is that a sender does not keep the window full - one
+segment per round trip where `send-packet?` permits sixteen - which is a
+different defect with a different fix, and the two were being treated as
+one.
+
+Receive and transmit therefore have separate limits:
+
+- receive is bound by per-frame work, now about half measured, plus the
+  USB transfer of a full size frame
+- transmit is bound by the window never being filled, not by per-frame
+  cost
+
 ## What the levers did, and did not, do
 
 Everything that gives more data per unit of work has failed to move the
@@ -76,13 +113,17 @@ rather than staying fixed — 13.8 ms at 3000, 22.4 ms at 6000 — which is
 what a per-frame cost looks like, and it puts an asymptote near 340 KB/s
 however large the window gets.
 
-So the constraint in both directions is the cost of one frame on the
-wire: 8.2 ms a segment transmitting, independent of segment size, and a
-receive that cannot outrun its own acknowledgements.
+Neither direction is bound by how much data is in flight. Receive is
+bound by per-frame work and the USB transfer; transmit is bound by never
+filling the window. The per-frame cost is real but smaller than the 8.2 ms
+figure suggested, as the transmit stages above show.
 
 ## Still open
 
-- Where the per-frame transmit cost goes. Nothing above measures it.
+- What costs 0.58 ms to assemble and submit a block carrying a 60 byte
+  acknowledgement. Nothing read from the source accounts for it.
+- The remaining 2.70 ms a frame, which needs the completion interrupt
+  marked to separate the USB transfer from the host's turnaround.
 - `allocate-tcp-connect-ipv4-endpoint` faults, so `iperf::iperf-tx` cannot
   run and the transmit direction has no equivalent figure.
 - zeptoIP acknowledges every segment. RFC 1122 allows every second one.

@@ -19,7 +19,7 @@
 \ SOFTWARE.
 
 \ FILE     extra/rp_common/usb_ncm/usb_ncm_frame.fs
-\ VERSION  V02  2026-12-06
+\ VERSION  V03  2026-12-06
 \
 \ grep VERSION for the copy on disk, and usb-ncm-frame-version on the
 \ console for the copy actually loaded.  Those are different questions: a
@@ -139,7 +139,7 @@ begin-module usb-ncm-frame
   \ can answer it, and a wrong answer here explains more than a capture
   \ will.
   : usb-ncm-frame-version ( -- )
-    ." usb_ncm_frame V02 2026-12-06" cr
+    ." usb_ncm_frame V03 2026-12-06" cr
   ;
 
   \ MEASUREMENT: where a transmitted frame's time goes, as far as it can
@@ -163,8 +163,10 @@ begin-module usb-ncm-frame
   \ up only as whatever these two do not account for.
   variable tx-t-put
   variable tx-t-pump
+  variable tx-t-filled
   variable tx-queue-time
-  variable tx-build-time
+  variable tx-fill-time
+  variable tx-send-time
   variable tx-frames-marked
 
   \ zeptoIP has handed us a frame
@@ -179,14 +181,25 @@ begin-module usb-ncm-frame
     now tx-t-pump !
   ;
 
-  \ The block holding it has gone to the endpoint
+  \ The block is built and about to be submitted.  Splitting here says
+  \ whether the cost is assembling the block or handing it to the
+  \ endpoint: 0.58 ms for a 60 byte acknowledgement was more than reading
+  \ either path accounts for, and guessing which has been unreliable.
+  : mark-tx-filled ( -- )
+    systick-counter { now }
+    tx-t-pump @ ?dup if now swap - tx-fill-time +! then
+    now tx-t-filled !
+    0 tx-t-pump !
+  ;
+
+  \ The block has gone to the endpoint
   : mark-tx-sent ( -- )
     systick-counter { now }
-    tx-t-pump @ ?dup if
-      now swap - tx-build-time +!
+    tx-t-filled @ ?dup if
+      now swap - tx-send-time +!
       1 tx-frames-marked +!
     then
-    0 tx-t-pump !
+    0 tx-t-filled !
   ;
 
   \ Report it alongside the class driver's own totals
@@ -195,7 +208,8 @@ begin-module usb-ncm-frame
     ." process " usb-ncm-stage-process @ . ." tenths of a ms" cr
     ." tx frames " tx-frames-marked @ .
     ." queue "     tx-queue-time @ .
-    ." build "     tx-build-time @ .
+    ." fill "      tx-fill-time @ .
+    ." send "      tx-send-time @ .
     ." tenths of a ms" cr
   ;
 
@@ -204,8 +218,10 @@ begin-module usb-ncm-frame
     0 usb-ncm-stage-process !
     0 tx-t-put !
     0 tx-t-pump !
+    0 tx-t-filled !
     0 tx-queue-time !
-    0 tx-build-time !
+    0 tx-fill-time !
+    0 tx-send-time !
     0 tx-frames-marked !
   ;
 
@@ -250,6 +266,8 @@ begin-module usb-ncm-frame
       ncm-tx-ready? if
         ncm-begin-tx-ntb
         begin self usb-ncm-offer-tx-frame until
+        \ MEASUREMENT: the block is built, nothing submitted yet
+        mark-tx-filled
         ncm-send-tx-ntb drop
         \ MEASUREMENT: the block has gone to the endpoint
         mark-tx-sent

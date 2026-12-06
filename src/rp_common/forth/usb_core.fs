@@ -439,16 +439,37 @@ begin-module usb-core
     endpoint buffer-control !
   ;
 
-  \ Initialise Endpoint x to Host or to Pico
-  : init-usb-endpoint-x { ep-max ep-tx? ep-type ep-number endpoint -- }
+  \ Lay down everything about Endpoint x to Host or to Pico except the
+  \ bits that start it
+  : configure-usb-endpoint-x { ep-max ep-tx? ep-type ep-number endpoint -- }
     ep-max ep-tx? ep-number endpoint init-ep-common
     ep-type EP_CTRL_BUFFER_TYPE_LSB lshift endpoint endpoint-type !
     ep-number endpoint ep-tx? if init-ep-x-to-host else init-ep-x-to-pico then
     0 endpoint buffer-control @ !
     endpoint endpoint-type @              endpoint endpoint-control @ bis!
     endpoint dpram-address @ $FFC0 and    endpoint endpoint-control @ bis!
+  ;
+
+  \ Start it
+  : enable-usb-endpoint-x { endpoint -- }
     USB_EP_ENABLE_INTERRUPT_PER_BUFFER    endpoint endpoint-control @ bis!
     USB_EP_ENABLE                         endpoint endpoint-control @ bis!
+  ;
+
+  \ Initialise Endpoint x to Host or to Pico
+  : init-usb-endpoint-x { ep-max ep-tx? ep-type ep-number endpoint -- }
+    ep-max ep-tx? ep-type ep-number endpoint configure-usb-endpoint-x
+    endpoint enable-usb-endpoint-x
+  ;
+
+  \ As above, with both of the endpoint's buffers in use.  The double
+  \ buffer bit goes down before the endpoint is enabled rather than being
+  \ added to a control register the hardware is already acting on.
+  : init-usb-double-buffered-endpoint-x
+    { ep-max ep-tx? ep-type ep-number endpoint -- }
+    ep-max ep-tx? ep-type ep-number endpoint configure-usb-endpoint-x
+    USB_EP_DOUBLE_BUFFERED                endpoint endpoint-control @ bis!
+    endpoint enable-usb-endpoint-x
   ;
 
   \ Disable an endpoint, as an interface dropping back to alternate
@@ -478,6 +499,97 @@ begin-module usb-core
     else
       USB_BUF_CTRL_DATA1_PID
     then endpoint next-pid !
+  ;
+
+  \ ------------------------------------------------------------------
+  \ Double buffered endpoints
+  \ ------------------------------------------------------------------
+  \
+  \ A single buffered endpoint takes one packet per interrupt and cannot
+  \ accept the next until software has armed it again, so the host is
+  \ answered with NAKs for as long as that takes.  At a 64 byte maximum
+  \ packet size a 1514 byte frame is 24 packets, and the gap is paid 24
+  \ times.
+  \
+  \ The hardware will hold two buffers per endpoint.  Arming both leaves
+  \ one available while the other is being emptied, which is what removes
+  \ the gap.  The 128 byte stride per endpoint in set-ep-x-dpram-address
+  \ already reserves the space.
+  \
+  \ Published faults in other drivers on this silicon are all in the
+  \ abort path: a short packet arriving while a buffer is being cleared,
+  \ an abort applied to the wrong endpoint of the pair, and a saved short
+  \ packet that never completes.  Nothing here aborts or clears a buffer,
+  \ which is why none of those paths exists.
+
+  \ Buffer 0 sits in the low half of the buffer control register and
+  \ buffer 1 in the high half.  The halves are written one at a time: a
+  \ 32 bit write to arm one buffer would rewrite the other, which the
+  \ hardware may be filling.
+  : endpoint-buffer-half { buffer endpoint -- addr }
+    endpoint buffer-control @ buffer 1 and 1 lshift +
+  ;
+
+  \ Each buffer has its own region, laid out one after the other from the
+  \ endpoint's address
+  : endpoint-buffer-address { buffer endpoint -- addr }
+    endpoint dpram-address @ buffer 1 and endpoint max-packet-size @ * +
+  ;
+
+  \ Buffer 0 carries DATA0 and buffer 1 DATA1, permanently.  The hardware
+  \ takes the buffers strictly in turn, so packet n lands in buffer n mod
+  \ 2, and a bulk endpoint's PID toggles with n: the two agree for as
+  \ long as every packet goes to the next buffer in sequence.  Arming one
+  \ buffer out of turn would break the agreement and the host would see a
+  \ sequence error, so the endpoint is only ever started by arming both.
+  : endpoint-buffer-pid { buffer -- pid }
+    buffer 1 and if USB_BUF_CTRL_DATA1_PID else 0 then
+  ;
+
+  \ Bit position of this endpoint and direction in the status registers:
+  \ bit 2n is endpoint n to host, bit 2n+1 is endpoint n to Pico
+  : endpoint-status-bit { endpoint -- bit }
+    endpoint endpoint-number @ 1 lshift
+    endpoint endpoint-tx? @ 0= if 1+ then
+  ;
+
+  \ The buffer the hardware expects software to deal with next
+  : endpoint-buffer-to-handle { endpoint -- buffer }
+    USB_BUFFER_CPU_SHOULD_HANDLE @
+    endpoint endpoint-status-bit rshift 1 and
+  ;
+
+  \ A buffer the hardware has filled no longer has AVAILABLE set
+  : endpoint-buffer-filled? { buffer endpoint -- filled? }
+    buffer endpoint endpoint-buffer-half uh@ USB_BUF_CTRL_AVAIL and 0=
+  ;
+
+  \ How much arrived in one buffer
+  : endpoint-buffer-length { buffer endpoint -- bytes }
+    buffer endpoint endpoint-buffer-half uh@ USB_BUF_CTRL_LENGTH_MASK and
+  ;
+
+  \ Hand one buffer to the hardware to be filled.  The length and PID go
+  \ down first and AVAILABLE follows in a second write, as it does for a
+  \ single buffered endpoint: AVAILABLE crosses into the USB clock domain
+  \ and the hardware can act on it before the rest of the half has
+  \ landed.
+  : usb-arm-receive-buffer { buffer endpoint -- }
+    buffer endpoint endpoint-buffer-half { half }
+    buffer endpoint-buffer-pid endpoint max-packet-size @ or half uh!
+    [ rp2040? ] [if]
+      code[ b> >mark b> >mark b> >mark b> >mark b> >mark b> >mark ]code
+    [then]
+    half uh@ USB_BUF_CTRL_AVAIL or half uh!
+  ;
+
+  \ Start a double buffered receive endpoint.  Both buffers go down, in
+  \ order, so the PID agreement above holds from the first packet.
+  : usb-start-double-buffered-receive { endpoint -- }
+    true endpoint endpoint-busy? !
+    0 endpoint transfer-bytes !
+    0 endpoint usb-arm-receive-buffer
+    1 endpoint usb-arm-receive-buffer
   ;
 
   \ Set buffer available to Host - final step in sending data packet

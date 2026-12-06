@@ -242,6 +242,27 @@ begin-module usb-class-ncm
   \ How much of the NTB being received has been assembled so far
   variable ncm-rx-offset
 
+  \ The buffer that was emptied and deliberately not handed back, so the
+  \ endpoint stops at the end of a block while the task decodes it.  -1
+  \ when both buffers are with the hardware.
+  variable ncm-rx-stalled-buffer
+
+  \ The buffer software will take next.  The hardware also keeps this, in
+  \ USB_BUFFER_CPU_SHOULD_HANDLE, but whether that register advances when
+  \ software empties a buffer or only when the hardware fills one is not
+  \ stated in terms this can rely on, so the order is tracked here and
+  \ the register is only compared against it.
+  variable ncm-rx-next-buffer
+
+  \ How often the hardware's view of which buffer to handle disagreed
+  \ with the line above.  Expected to stay at zero.
+  variable ncm-rx-buffer-mismatch
+
+  \ How often a drain stopped on its own limit rather than on an empty
+  \ buffer.  Expected to stay at zero; if it does not, the limits below
+  \ are wrong.
+  variable ncm-rx-drain-full
+
   \ NTB buffer for the frame being sent to the host
   ncm-ntb-in-max-size aligned-buffer: ncm-tx-ntb
 
@@ -442,13 +463,29 @@ begin-module usb-class-ncm
   : init-ncm-data-endpoints ( -- )
     ncm-data-packet-size true  USB_EP_TYPE_BULK
       ncm-data-ep EP2-to-Host init-usb-endpoint-x
+    \ Two buffers on the receive endpoint, so the host can be delivering
+    \ one packet while the last is copied out.  A 1514 byte frame is 24
+    \ packets at this packet size, and with one buffer the host is held
+    \ off at every one of them.  The transmit endpoint keeps one buffer
+    \ for now: it carries a 60 byte acknowledgement per received frame,
+    \ which is one packet, and the end of transfer and zero length packet
+    \ logic it would share is better changed on its own.
     ncm-data-packet-size false USB_EP_TYPE_BULK
-      ncm-data-ep EP2-to-Pico init-usb-endpoint-x
+      ncm-data-ep EP2-to-Pico init-usb-double-buffered-endpoint-x
   ;
 
-  \ Arm the data endpoint for the next packet from the host
-  : ncm-arm-rx ( -- )
-    EP2-to-Pico ncm-data-packet-size usb-receive-data-packet
+  \ How many buffers one drain will take before giving up its turn.  The
+  \ handler can afford to clear a burst; the task drains with interrupts
+  \ masked and takes only what is already there.
+  8 constant ncm-rx-drain-isr-limit
+  2 constant ncm-rx-drain-task-limit
+
+  \ Start receiving from cold, with both buffers given to the hardware
+  : ncm-start-rx ( -- )
+    0 ncm-rx-offset !
+    0 ncm-rx-next-buffer !
+    -1 ncm-rx-stalled-buffer !
+    EP2-to-Pico usb-start-double-buffered-receive
   ;
 
   \ ------------------------------------------------------------------
@@ -590,9 +627,9 @@ begin-module usb-class-ncm
 
   \ Append a received packet to the NTB being assembled, reporting
   \ whether it fitted
-  : ncm-append-rx-packet { bytes -- fitted? }
+  : ncm-append-rx-packet { addr bytes -- fitted? }
     ncm-rx-offset @ bytes + ncm-ntb-out-max-size <= if
-      EP2-to-Pico dpram-address @
+      addr
       ncm-rx-ntb ncm-rx-offset @ + bytes move
       bytes ncm-rx-offset +!
       true
@@ -607,10 +644,11 @@ begin-module usb-class-ncm
     ncm-data-packet-size <
   ;
 
-  \ Drop the NTB being assembled and start listening again
+  \ Drop the block being assembled.  The endpoint is left alone: nothing
+  \ here aborts or clears a buffer, so the published faults in the abort
+  \ path cannot be reached.
   : ncm-discard-rx-ntb ( -- )
     0 ncm-rx-offset !
-    ncm-arm-rx
   ;
 
   \ Is the header at the start of the received block one we can follow?
@@ -719,24 +757,118 @@ begin-module usb-class-ncm
   \ here is bounded work; what to do with a complete one is not, so that
   \ goes to the task.  The endpoint stays unarmed until the task has
   \ finished with the buffer.
+  \ Move on to the other buffer
+  : ncm-advance-rx-buffer ( -- )
+    ncm-rx-next-buffer @ 1+ 1 and ncm-rx-next-buffer !
+  ;
+
+  \ Note any disagreement with the hardware over whose turn it is
+  : ncm-check-rx-buffer ( -- )
+    EP2-to-Pico endpoint-buffer-to-handle ncm-rx-next-buffer @ <> if
+      1 ncm-rx-buffer-mismatch +!
+    then
+  ;
+
+  \ Is the buffer whose turn it is filled, and which one is it.
+  \
+  \ A held buffer means a block is complete and waiting for the task, and
+  \ nothing is taken until it has been. Two things go wrong otherwise.
+  \ The buffer still armed at the end of a block can take the first
+  \ packet of the next one, which would be appended to a block already
+  \ finished with. And a held buffer has AVAILABLE clear, the same as a
+  \ filled one, so coming round to it again would take a packet that was
+  \ never there.
+  \
+  \ Past that guard the buffer whose turn it is was armed when it was
+  \ last emptied, or at the start, so AVAILABLE being clear means the
+  \ hardware has put a packet in it.
+  : ncm-rx-buffer-waiting? ( -- buffer waiting? )
+    ncm-rx-stalled-buffer @ -1 <> if 0 false exit then
+    ncm-check-rx-buffer
+    ncm-rx-next-buffer @
+    dup EP2-to-Pico endpoint-buffer-filled?
+  ;
+
+  \ Take one filled buffer into the block being assembled, reporting
+  \ whether to look for another.
+  \
+  \ A short packet ends the block, and the buffer it arrived in is not
+  \ handed back.  The hardware takes the two buffers strictly in turn, so
+  \ leaving this one with software stops the endpoint at exactly this
+  \ point and the host is answered with NAKs until the block has been
+  \ decoded.  That is the same back pressure a single buffered endpoint
+  \ gave at the end of a block, without the per packet cost inside one.
+  : ncm-take-rx-buffer ( buffer -- more? )
+    0 { buffer bytes }
+    buffer EP2-to-Pico endpoint-buffer-length to bytes
+    buffer EP2-to-Pico endpoint-buffer-address bytes ncm-append-rx-packet if
+      bytes ncm-rx-ntb-complete? if
+        buffer ncm-rx-stalled-buffer !
+        ncm-advance-rx-buffer
+        1 ncm-rx-event !
+        0 ncm-task @ notify
+        false
+      else
+        buffer EP2-to-Pico usb-arm-receive-buffer
+        ncm-advance-rx-buffer
+        true
+      then
+    else
+      \ the host sent a block larger than we told it we would accept
+      1 ncm-rx-overruns +!
+      ncm-discard-rx-ntb
+      buffer EP2-to-Pico usb-arm-receive-buffer
+      ncm-advance-rx-buffer
+      true
+    then
+  ;
+
+  \ Take up to this many filled buffers.  One interrupt can cover both,
+  \ and the status bits are cleared before the handler runs, so a buffer
+  \ filled during the handler would otherwise wait for the next
+  \ interrupt.  The limit is what guarantees the loop ends: the host
+  \ cannot fill a buffer faster than the bus allows, but the loop should
+  \ not depend on that being true.
+  : ncm-drain-rx-buffers ( limit -- )
+    0 { limit taken }
+    begin
+      taken limit < if
+        ncm-rx-buffer-waiting? if
+          1 +to taken
+          ncm-take-rx-buffer
+        else
+          drop false
+        then
+      else
+        1 ncm-rx-drain-full +!
+        false
+      then
+    while
+    repeat
+  ;
+
   : ep2-handler-to-pico ( -- )
     \ MEASUREMENT: closes the previous frame's last stage
     ncm-stage-rest ncm-stage!
-    EP2-to-Pico usb-update-transfer-bytes
-    EP2-to-Pico usb-toggle-data-pid
-    EP2-to-Pico transfer-bytes @ { bytes }
-    bytes ncm-append-rx-packet if
-      bytes ncm-rx-ntb-complete? if
-        1 ncm-rx-event !
-        0 ncm-task @ notify
-      else
-        ncm-arm-rx
-      then
+    ncm-rx-drain-isr-limit ncm-drain-rx-buffers
+  ;
+
+  \ The task has finished with a block.  Hand back the buffer that was
+  \ held and take anything that arrived while it was decoding, which the
+  \ handler will not do on its own: its status bit was cleared when it
+  \ last ran.  Interrupts are masked because the handler drains the same
+  \ two buffers, and the limit keeps the masked stretch short.
+  : ncm-resume-rx ( -- )
+    0 ncm-rx-offset !
+    disable-int
+    ncm-rx-stalled-buffer @ dup -1 <> if
+      EP2-to-Pico usb-arm-receive-buffer
+      -1 ncm-rx-stalled-buffer !
     else
-      \ the host sent an NTB larger than we told it we would accept
-      1 ncm-rx-overruns +!
-      ncm-discard-rx-ntb
+      drop
     then
+    ncm-rx-drain-task-limit ncm-drain-rx-buffers
+    enable-int
   ;
 
   \ Deal with one complete received block: count it, decode it, then
@@ -744,7 +876,7 @@ begin-module usb-class-ncm
   : ncm-handle-rx-ntb ( -- )
     1 ncm-rx-ntbs +!
     ncm-rx-offset @ dup ncm-rx-bytes +! ncm-decode-rx-ntb
-    ncm-discard-rx-ntb
+    ncm-resume-rx
   ;
 
   \ ------------------------------------------------------------------
@@ -972,8 +1104,7 @@ begin-module usb-class-ncm
   : ncm-start-data ( -- )
     init-ncm-data-endpoints
     true ncm-data-live? !
-    0 ncm-rx-offset !
-    ncm-arm-rx
+    ncm-start-rx
     ncm-report-link-up
   ;
 
@@ -988,6 +1119,7 @@ begin-module usb-class-ncm
       false ncm-data-live? !
     then
     0 ncm-rx-offset !
+    -1 ncm-rx-stalled-buffer !
   ;
 
   \ The host selects alternate setting 1 on the data interface to bring
@@ -1079,6 +1211,11 @@ begin-module usb-class-ncm
     ." block overruns:   " ncm-rx-overruns @ . cr
     ." malformed blocks: " ncm-rx-errors @ . cr
     ." frames too large: " ncm-tx-oversize @ . cr
+    \ Both of these are expected to stay at zero.  A buffer mismatch says
+    \ the hardware disagrees with the software over whose turn it is, and
+    \ a full drain says a drain stopped on its own limit.
+    ." buffer mismatch:  " ncm-rx-buffer-mismatch @ . cr
+    ." drains at limit:  " ncm-rx-drain-full @ . cr
   ;
 
   \ ------------------------------------------------------------------
@@ -1116,6 +1253,10 @@ begin-module usb-class-ncm
     0 ncm-packet-filter !
     ncm-notify-idle ncm-notify-state !
     0 ncm-rx-offset !
+    0 ncm-rx-next-buffer !
+    -1 ncm-rx-stalled-buffer !
+    0 ncm-rx-buffer-mismatch !
+    0 ncm-rx-drain-full !
     0 ncm-tx-sequence !
     ncm-begin-tx-ntb
     false ncm-tx-zlp? !

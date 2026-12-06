@@ -18,6 +18,12 @@
 \ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 \ SOFTWARE.
 
+\ FILE     extra/rp_common/net_tools/iperf.fs
+\ VERSION  V01  2026-12-06
+\
+\ grep VERSION for the copy on disk, iperf::iperf-version on the console
+\ for the copy loaded.
+
 \ The device half of an iperf2 TCP test.
 \
 \ Only one end of an iperf test needs to measure anything, so this is not a
@@ -71,6 +77,7 @@
 begin-module iperf
 
   oo import
+  usb-ncm-frame import
   net-misc import
   net-consts import
   net import
@@ -184,7 +191,14 @@ begin-module iperf
         endpoint intf wait-ready-endpoint
         endpoint endpoint-rx-data@ to bytes to addr
         bytes 0> if
-          start 0= if systick-counter to start then
+          start 0= if
+            systick-counter to start
+            \ MEASUREMENT: start the stage totals at the first byte, so
+            \ the wait for the host to be started cannot be counted as
+            \ frame processing.  A first run put 24 s of waiting into the
+            \ last stage of a 10 s transfer.
+            usb-ncm-stage-clear
+          then
           bytes +to received
         then
         \ Every wake must be acknowledged, not only one that brought data.
@@ -210,6 +224,11 @@ begin-module iperf
     ;
 
   end-module> import
+
+  \ Which copy of this file is loaded
+  : iperf-version ( -- )
+    ." iperf V01 2026-12-06" cr
+  ;
 
   \ Send to an iperf server on the host for this many seconds.  Start
   \ "iperf -s" on the host first.

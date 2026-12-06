@@ -1,0 +1,90 @@
+# Throughput measurements
+
+Figures for USB CDC-NCM on an RP2350 at 150 MHz, 16 MiB board, against a
+Linux host over a direct link. Kept because the numbers took a long time
+to establish and several plausible explanations for them turned out to be
+wrong.
+
+## HTTP, a 23 KiB file served from FAT32 over the block store
+
+Measured with `curl`, ten runs, and `tcpdump -ttt` on the host.
+
+| change | page time |
+| --- | --- |
+| starting point | ~1180 ms |
+| several recently used sectors remembered in `find-block` | ~550 ms |
+| waking a sender when its data is acknowledged (upstream item 5) | ~450 ms |
+| storing the byte in place in the HTTP emit hook (upstream item 6) | ~365 ms |
+| four hint slots rather than one | **~300 ms** |
+
+The read path went 754 ms to 85 ms across those changes, and `open` from
+23 ms to 7 ms. Every chunk ends up costing the same: the cold first read
+and the chunk crossing a cluster boundary were both single-slot eviction,
+not inherent cost.
+
+## iperf2 receive, no filesystem in the path
+
+`iperf -c <device> -t 10` on the host, device running `iperf::iperf-rx`.
+
+| build | throughput |
+| --- | --- |
+| before the receive loop was correct | 43 Kbit/s |
+| loop fixed, 3000 byte window | 217 KB/s |
+| 6000 byte window | 268 KB/s |
+| out NTB 8192 rather than 2048 | no change |
+| CDC and MSC removed, NCM alone | **246 KB/s, 1.97 Mbit/s** |
+
+The out NTB size made no difference because the host never packs two
+frames into a block: receive frames and receive blocks come out equal.
+
+## Where a received frame's time goes
+
+`usb-ncm-frame::usb-ncm-stage-report.` over 2125 frames, NCM alone. The
+five totals sum to 10771 ms against a 10642 ms run, so the breakdown
+accounts for the transfer rather than leaving a remainder.
+
+| stage | per frame | |
+| --- | --- | --- |
+| notify | 0.36 ms | completion interrupt to the class task running |
+| decode | 0.24 ms | NTB parsing |
+| handoff | 0.10 ms | queue to the stack taking it |
+| process | 0.49 ms | zeptoIP's own work on the frame |
+| **rest** | **3.88 ms** | the stack finishing to the next frame arriving |
+
+Device-side work is 1.19 ms of 5.07 ms, 23%. zeptoIP's packet processing
+is half a millisecond. The remaining 76% is waiting, and since zeptoIP
+acknowledges every frame rather than every second one, that wait contains
+a transmit.
+
+## What the levers did, and did not, do
+
+Everything that gives more data per unit of work has failed to move the
+number:
+
+| lever | expected | measured |
+| --- | --- | --- |
+| TCP window 3000 to 6000 | about double | 23% |
+| out NTB 2048 to 8192, five frames a block | large | nothing; never engages |
+| in NTB batching, several frames a block | large | nothing; never engages |
+| HTTP output buffer 512 to 4096 | fewer round trips | less than the round trip count suggested |
+| CDC and MSC off the bus | unknown, suspected large | 2% |
+
+Neither end ever batches, and for the same reason at both ends: a frame
+takes milliseconds to put on the wire, so a queue drains faster than
+anything can fill it. The effective round trip also grew with the window
+rather than staying fixed — 13.8 ms at 3000, 22.4 ms at 6000 — which is
+what a per-frame cost looks like, and it puts an asymptote near 340 KB/s
+however large the window gets.
+
+So the constraint in both directions is the cost of one frame on the
+wire: 8.2 ms a segment transmitting, independent of segment size, and a
+receive that cannot outrun its own acknowledgements.
+
+## Still open
+
+- Where the per-frame transmit cost goes. Nothing above measures it.
+- `allocate-tcp-connect-ipv4-endpoint` faults, so `iperf::iperf-tx` cannot
+  run and the transmit direction has no equivalent figure.
+- zeptoIP acknowledges every segment. RFC 1122 allows every second one.
+- A sender does not keep the window full: one segment per round trip,
+  where `send-packet?` permits sixteen, for no reason found in the source.

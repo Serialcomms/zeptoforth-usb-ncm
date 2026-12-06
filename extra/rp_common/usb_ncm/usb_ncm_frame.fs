@@ -18,6 +18,15 @@
 \ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 \ SOFTWARE.
 
+\ FILE     extra/rp_common/usb_ncm/usb_ncm_frame.fs
+\ VERSION  V01  2026-12-06
+\
+\ grep VERSION for the copy on disk, and usb-ncm-frame-version on the
+\ console for the copy actually loaded.  Those are different questions: a
+\ measurement run reported no frames because the kernel had been rebuilt
+\ with a new class driver while the chain still held an older copy of this
+\ file, which nothing on disk would have shown.
+
 \ zeptoIP frame interface for the USB CDC-NCM class driver, after the
 \ pattern of the ENC28J60 driver.
 \
@@ -124,6 +133,13 @@ begin-module usb-ncm-frame
   \ whatever the loader left in that RAM.  usb-ncm-stage-clear sets it,
   \ and it has to be called before a run regardless.
   variable usb-ncm-stage-process
+
+  \ Which copy of this file is loaded.  The console is the only place that
+  \ can answer it, and a wrong answer here explains more than a capture
+  \ will.
+  : usb-ncm-frame-version ( -- )
+    ." usb_ncm_frame V01 2026-12-06" cr
+  ;
 
   \ Report it alongside the class driver's own totals
   : usb-ncm-stage-report. ( -- )

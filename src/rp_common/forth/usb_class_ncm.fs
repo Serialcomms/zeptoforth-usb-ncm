@@ -285,6 +285,71 @@ begin-module usb-class-ncm
   \ handler because decoding and handing frames onward can block
   variable ncm-mailbox
   variable ncm-task
+  \ MEASUREMENT: where a received frame's time goes.
+  \
+  \ A receive moves 2237 frames in 10.25 s, 4.6 ms a frame, and a send is
+  \ 8.2 ms a segment.  Neither responds to the levers that give more data
+  \ per unit of work: twice the TCP window bought 23%, and five frames per
+  \ USB transfer bought nothing because neither end will batch.  So the
+  \ cost looks like a fixed charge per frame somewhere common to both
+  \ directions, and this says where.
+  \
+  \ A frame passes four points: the completion interrupt, the class task
+  \ waking to decode, the decoded frame being handed to the frame
+  \ interface, and the stack taking it off the queue.  Each mark adds the
+  \ interval that just ended to its own total.
+  \
+  \ One timestamp is carried, not one per frame, so this is only valid
+  \ while frames are handled strictly one at a time.  They are: the
+  \ receive frame and block counts come out equal, so nothing queues.  If
+  \ either end ever batches, these figures stop meaning anything.
+  \
+  \ systick-counter is tenths of a millisecond, so a stage under 100 us
+  \ reads as zero.  Good for finding which stage holds the bulk, not for
+  \ showing a stage is free.
+  variable ncm-stage-last
+  variable ncm-stage-notify
+  variable ncm-stage-decode
+  variable ncm-stage-handoff
+  variable ncm-stage-rest
+  variable ncm-stage-frames
+
+  \ variable does not clear its storage, and after a load that storage
+  \ holds whatever the loader left there
+  0 ncm-stage-last !
+  0 ncm-stage-notify !
+  0 ncm-stage-decode !
+  0 ncm-stage-handoff !
+  0 ncm-stage-rest !
+  0 ncm-stage-frames !
+
+  \ Add the interval since the previous mark to this total
+  : ncm-stage! { accum -- }
+    systick::systick-counter { now }
+    ncm-stage-last @ ?dup if now swap - accum +! then
+    now ncm-stage-last !
+  ;
+
+  \ Report the stage totals, and how many frames they cover
+  : ncm-stage-report. ( -- )
+    ." frames "  ncm-stage-frames @ .
+    ." notify "  ncm-stage-notify @ .
+    ." decode "  ncm-stage-decode @ .
+    ." handoff " ncm-stage-handoff @ .
+    ." rest "    ncm-stage-rest @ .
+    ." tenths of a ms" cr
+  ;
+
+  \ Start again
+  : ncm-stage-clear ( -- )
+    0 ncm-stage-last !
+    0 ncm-stage-notify !
+    0 ncm-stage-decode !
+    0 ncm-stage-handoff !
+    0 ncm-stage-rest !
+    0 ncm-stage-frames !
+  ;
+
   variable ncm-rx-event
   variable ncm-tx-event
 
@@ -637,6 +702,8 @@ begin-module usb-class-ncm
   \ goes to the task.  The endpoint stays unarmed until the task has
   \ finished with the buffer.
   : ep2-handler-to-pico ( -- )
+    \ MEASUREMENT: closes the previous frame's last stage
+    ncm-stage-rest ncm-stage!
     EP2-to-Pico usb-update-transfer-bytes
     EP2-to-Pico usb-toggle-data-pid
     EP2-to-Pico transfer-bytes @ { bytes }
@@ -857,6 +924,8 @@ begin-module usb-class-ncm
       begin
         ncm-rx-event @ if
           0 ncm-rx-event !
+          \ MEASUREMENT: the interrupt to this task running
+          ncm-stage-notify ncm-stage!
           ncm-handle-rx-ntb
         then
         ncm-tx-event @ if

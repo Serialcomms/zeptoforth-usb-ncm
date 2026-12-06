@@ -114,6 +114,9 @@ begin-module usb-ncm-frame
 
   \ Take a frame the host sent us.  This runs on the class driver's task.
   : usb-ncm-rx-frame { addr bytes -- }
+    \ MEASUREMENT: the task waking to this frame being handed over
+    ncm-stage-decode ncm-stage!
+    1 ncm-stage-frames +!
     the-usb-ncm-frame-interface @ { self }
     self if
       addr bytes self poll-put-rx-frame 0= if
@@ -226,6 +229,8 @@ begin-module usb-ncm-frame
     \ Get a received frame
     :noname ( self -- addr bytes )
       usb-ncm-rx-queue get-buffer
+      \ MEASUREMENT: handed over to the stack taking it off the queue
+      ncm-stage-handoff ncm-stage!
     ; define get-rx-frame
 
     \ Poll a received frame

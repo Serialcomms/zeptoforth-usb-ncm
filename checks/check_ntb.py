@@ -34,9 +34,12 @@ NCM_DATA_PACKET_SIZE = 64
 NTB_IN_MAX = 6144
 IN_MAX_DATAGRAMS = 8
 NCM_NTB_MIN_SIZE = 2048
-NTB_OUT_MAX = 2048
+NTB_OUT_MAX = 8192
 
 RX_BUFFER_SIZE = NTB_OUT_MAX
+
+# usb_ncm_frame.fs: how many frames the receive queue holds
+RX_FRAME_COUNT = 8
 
 
 class OutOfBounds(Exception):
@@ -455,6 +458,20 @@ frames = [frame(60, 0x10), frame(100, 0x20), frame(1514, 0x30)]
 d = Decoder()
 d.decode(host_ntb(frames))
 check("three datagrams in one block", (d.frames, d.errors), (frames, 0))
+
+# What raising dwNtbOutMaxSize to 8192 lets the host do: pack as many
+# maximum length frames as fit, which must not exceed the receive queue.
+packed = [frame(NCM_MAX_SEGMENT_SIZE, 0x40 + i) for i in range(5)]
+block = host_ntb(packed)
+check("five maximum length frames fit a block", len(block) <= NTB_OUT_MAX, True)
+check("and no more than the receive queue holds", len(packed) <= RX_FRAME_COUNT, True)
+d = Decoder()
+d.decode(block)
+check("a fully packed block reassembles", (d.frames, d.errors), (packed, 0))
+
+# one frame too many must not fit, so the queue bound cannot be exceeded
+check("six do not fit", len(host_ntb(packed + [frame(NCM_MAX_SEGMENT_SIZE)])) > NTB_OUT_MAX,
+      True)
 
 d = Decoder()
 d.decode(host_ntb([frame(60)], ndp_gap=16))

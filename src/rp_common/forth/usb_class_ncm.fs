@@ -119,7 +119,20 @@ begin-module usb-class-ncm
   \ overhead is most of the cost of a small frame.
   \ raising these costs RAM in the assembly buffers.
   6144 constant ncm-ntb-in-max-size
-  2048 constant ncm-ntb-out-max-size
+  \ Largest block we accept from the host, advertised as dwNtbOutMaxSize.
+  \
+  \ At 2048 the host can fit one maximum length frame per block, so it
+  \ pays a USB transfer for every frame.  Receiving an iperf2 test that
+  \ was about 1900 transfers for 2.6 MB, at 268 KB/s, and doubling the
+  \ advertised TCP window bought only 23% - so the cost is per transfer
+  \ or per segment rather than per round trip, and this is the lever for
+  \ the first of those.
+  \
+  \ 8192 holds five maximum length frames.  rx-frame-count is 8, so even
+  \ a fully packed block cannot overflow the receive queue; raising this
+  \ further means raising that first.  It costs 6 KB of RAM for the
+  \ larger receive buffer.
+  8192 constant ncm-ntb-out-max-size
 
   \ How many datagrams we will pack into one NTB sent to the host.  The
   \ size above is the real limit; this only bounds the pointer table.

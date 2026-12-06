@@ -19,7 +19,7 @@
 \ SOFTWARE.
 
 \ FILE     extra/rp_common/usb_ncm_iperf_all.fs
-\ VERSION  V01  2026-12-06
+\ VERSION  V02  2026-12-06
 \
 \ grep VERSION for the copy on disk.  There is no module here to carry a
 \ version word; the files this loads have their own.
@@ -42,7 +42,18 @@
 \ to flash after the marker in usb_ncm_net_ipv4_all.fs and survives a
 \ reboot.  erase-net rolls back all of it together.
 
+\ Each group is compiled to flash, as in usb_ncm_files_ipv4_all.fs.
+\ Without these the whole chain goes to RAM: it loads until the RAM
+\ dictionary fills and then fails partway, and erase-net cannot roll any
+\ of it back, because the marker it rolls back to is in flash.
+
+compile-to-flash
+
 #include extra/rp_common/usb_ncm_net_ipv4_all.fs
+
+compile-to-flash
 
 #include extra/rp_common/net_tools/usb_ncm_ipv4_base.fs
 #include extra/rp_common/net_tools/iperf.fs
+
+compile-to-ram

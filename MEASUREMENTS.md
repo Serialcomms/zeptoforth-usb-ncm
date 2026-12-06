@@ -133,6 +133,47 @@ Receive and transmit therefore have separate limits:
 - transmit is bound by the window never being filled, not by per-frame
   cost
 
+## Both endpoints single buffered was the whole of it
+
+The receive side was measured at 0.21 ms a 64 byte packet against about
+50 us of bus time, and giving the receive endpoint its second hardware
+buffer took a run from 239 to 281 KB/s. The time it recovered was the
+unexplained part of the per-frame budget, 2.65 ms down to 1.62 ms, which
+is what the diagnosis predicted.
+
+| | before | after |
+| --- | --- | --- |
+| unexplained, per frame | 2.65 ms | 1.62 ms |
+| device work, per frame | 2.59 ms | 2.86 ms |
+| per-frame budget | 5.24 ms | 4.48 ms |
+| device share | 49% | 64% |
+
+Two stages improved beyond the headline, floor corrected: transmit fill
+0.27 to 0.12 ms and transmit send 0.28 to 0.13 ms. Those windows had been
+absorbing stall time, which is why neither was justified by the work in
+it. Two got worse: transmit queue 0.56 to 0.71 ms and process 0.52 to
+0.73 ms. The handler now takes up to two buffers an entry, so it holds
+the core longer and the class task waits longer to be scheduled. The
+measurement floor itself rose from 0.077 to 0.119 ms, which says more
+interrupt activity lands inside every window.
+
+### The transmit stages were measured on acknowledgements
+
+The transmit figures in this file were all taken while receiving, where
+every transmitted frame is a 60 byte acknowledgement. That is one packet.
+They say nothing about a full size frame, which is 25 packets, and should
+not be read as the cost of transmitting data.
+
+The HTTP send path gives that figure, and it is in upstream note 7: 8.2
+ms a segment, holding across a 2.2 times change in segment size. Fitting
+that note's two measurements as a fixed cost per send call plus a cost
+per segment gives 9.4 ms a segment and a fixed cost of -2.7 ms, zero
+within the error. So it was per packet, not per call and not per byte: 25
+packets at 0.34 ms is 8.5 ms against 8.2 ms measured.
+
+The transmit endpoint now has two buffers for the same reason the receive
+endpoint does. Not yet measured on hardware.
+
 ## What the levers did, and did not, do
 
 Everything that gives more data per unit of work has failed to move the

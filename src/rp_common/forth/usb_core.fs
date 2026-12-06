@@ -147,6 +147,13 @@ begin-module usb-core
     field: source-address
     \ Callback handler, used by class drivers for staged transfers
     field: callback-handler
+    \ double buffered transmission: packets of the current transfer given
+    \ to the hardware and sent by it, and the parity the next transfer
+    \ starts on, since a bulk data toggle runs on across transfers
+    field: packets-total
+    field: packets-filled
+    field: packets-done
+    field: packet-parity
   end-structure
 
   \ USB Setup Command structure
@@ -599,6 +606,110 @@ begin-module usb-core
     0 endpoint transfer-bytes !
     0 endpoint usb-arm-receive-buffer
     1 endpoint usb-arm-receive-buffer
+  ;
+
+  \ ------------------------------------------------------------------
+  \ Double buffered transmission
+  \ ------------------------------------------------------------------
+  \
+  \ Sending costs what receiving did: one packet leaves per interrupt, and
+  \ the endpoint has nothing to offer from a packet completing until
+  \ software has copied the next one in.  A 1514 byte frame in an NTB is
+  \ 25 packets, which is where the 8.2 ms a segment measured on the HTTP
+  \ send path comes from, and that figure held across a 2.2 times change
+  \ in segment size, as a per packet cost would.
+  \
+  \ A transfer is a numbered sequence of packets.  Two counts carry the
+  \ state: how many have been given to the hardware and how many it has
+  \ sent.  Their difference never exceeds two, and while it is under two
+  \ the buffer to fill next is free, so a packet can always be prepared
+  \ while the one before it is on the wire.
+
+  \ Packets a transfer needs, including the zero length packet that ends
+  \ one whose length is a whole number of packets.  A transfer of nothing
+  \ is one such packet.
+  : usb-send-packet-count { bytes endpoint -- packets }
+    endpoint max-packet-size @ { max }
+    bytes max + max /
+  ;
+
+  \ What packet n of the current transfer carries.  Nothing, for the last
+  \ packet of a transfer that divides exactly.
+  : usb-send-packet-bytes ( index endpoint -- bytes )
+    0 { index endpoint remaining }
+    endpoint total-bytes @ index endpoint max-packet-size @ * - to remaining
+    remaining 0> if remaining endpoint max-packet-size @ min else 0 then
+  ;
+
+  \ The buffer packet n of this transfer goes in, and so the data PID it
+  \ carries.  The agreement between the two is the same one the receive
+  \ path relies on: the hardware uses the buffers in turn and the PID
+  \ toggles per packet, so buffer and PID stay in step.  The toggle runs
+  \ on across transfers, so a transfer of an odd number of packets leaves
+  \ the next one starting on the other buffer.
+  : usb-send-packet-buffer { index endpoint -- buffer }
+    endpoint packet-parity @ index + 1 and
+  ;
+
+  \ Copy one packet of the transfer into its buffer
+  : usb-copy-send-packet { index endpoint bytes -- }
+    bytes 0> if
+      endpoint source-address @ index endpoint max-packet-size @ * +
+      index endpoint usb-send-packet-buffer endpoint endpoint-buffer-address
+      bytes move
+    then
+  ;
+
+  \ Hand a filled buffer to the hardware.  FULL says there is data in it
+  \ and goes down with the length and PID; AVAILABLE follows separately,
+  \ as it does everywhere else.
+  : usb-arm-send-buffer { buffer endpoint bytes -- }
+    buffer endpoint endpoint-buffer-half { half }
+    buffer endpoint-buffer-pid USB_BUF_CTRL_FULL or bytes or half uh!
+    usb-buffer-sync-delay
+    half uh@ USB_BUF_CTRL_AVAIL or half uh!
+  ;
+
+  \ Give the hardware the next packet of the transfer, if there is one
+  : usb-fill-next-send-packet ( endpoint -- filled? )
+    0 0 { endpoint index bytes }
+    endpoint packets-filled @ to index
+    index endpoint packets-total @ < if
+      index endpoint usb-send-packet-bytes to bytes
+      index endpoint bytes usb-copy-send-packet
+      index endpoint usb-send-packet-buffer endpoint bytes usb-arm-send-buffer
+      index 1+ endpoint packets-filled !
+      true
+    else
+      false
+    then
+  ;
+
+  \ Start a transfer with both buffers loaded
+  : usb-start-double-buffered-send { endpoint bytes source -- }
+    true endpoint endpoint-busy? !
+    bytes endpoint total-bytes !
+    source endpoint source-address !
+    0 endpoint packets-filled !
+    0 endpoint packets-done !
+    bytes endpoint usb-send-packet-count endpoint packets-total !
+    endpoint usb-fill-next-send-packet drop
+    endpoint usb-fill-next-send-packet drop
+  ;
+
+  \ One packet has gone.  Replace it, and report whether that was the
+  \ last.  On the last, the parity the next transfer starts on is carried
+  \ forward, so the data toggle runs on unbroken.
+  : usb-continue-double-buffered-send { endpoint -- done? }
+    endpoint packets-done @ 1+ endpoint packets-done !
+    endpoint usb-fill-next-send-packet drop
+    endpoint packets-done @ endpoint packets-total @ >= if
+      endpoint packet-parity @ endpoint packets-total @ + 1 and
+      endpoint packet-parity !
+      true
+    else
+      false
+    then
   ;
 
   \ Set buffer available to Host - final step in sending data packet

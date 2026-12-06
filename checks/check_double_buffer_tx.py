@@ -1,0 +1,236 @@
+#!/usr/bin/env python3
+"""Model of the double buffered transmit path.
+
+VERSION V01 2026-12-06
+
+Mirrors usb-send-packet-count, usb-send-packet-bytes,
+usb-send-packet-buffer, usb-fill-next-send-packet,
+usb-start-double-buffered-send and usb-continue-double-buffered-send in
+src/rp_common/forth/usb_core.fs, against a model of the hardware that
+sends from its two buffers in turn and checks the data PID of every
+packet against the host's running toggle.
+
+The part worth checking is the toggle across transfers. A bulk endpoint's
+data toggle does not restart with each transfer, so a block of 25 packets
+leaves the next block starting on the other buffer and the other PID. Get
+that wrong and the host discards everything, which looks like a dead link
+rather than a sequencing fault.
+"""
+
+MAX = 64
+
+
+class Hardware:
+    """The two buffers of one double buffered IN endpoint."""
+
+    def __init__(self):
+        self.buffer = [None, None]
+        self.next_send = 0
+        self.host_pid = 0
+        self.sent = []
+        self.naks = 0
+
+    def arm(self, buffer, pid, data):
+        assert self.buffer[buffer] is None, (
+            f"buffer {buffer} was armed while the hardware still had it"
+        )
+        assert len(data) <= MAX, f"{len(data)} bytes will not fit a packet"
+        self.buffer[buffer] = (pid, data)
+
+    def send(self):
+        """The host asks for a packet. None means the endpoint NAKed."""
+        buffer = self.next_send
+        if self.buffer[buffer] is None:
+            self.naks += 1
+            return None
+        pid, data = self.buffer[buffer]
+        assert pid == self.host_pid, (
+            f"PID: buffer {buffer} carried DATA{pid} but the host expected "
+            f"DATA{self.host_pid} (packet {len(self.sent)} of the stream)"
+        )
+        self.buffer[buffer] = None
+        self.next_send ^= 1
+        self.host_pid ^= 1
+        self.sent.append(data)
+        return buffer
+
+    def idle(self):
+        return self.buffer == [None, None]
+
+
+class Driver:
+    """The transmit path in usb_core.fs."""
+
+    def __init__(self, hardware):
+        self.hw = hardware
+        self.total_bytes = 0
+        self.source = b""
+        self.packets_total = 0
+        self.packets_filled = 0
+        self.packets_done = 0
+        self.packet_parity = 0
+        self.busy = False
+
+    def packet_count(self, nbytes):
+        """usb-send-packet-count"""
+        return (nbytes + MAX) // MAX
+
+    def packet_bytes(self, index):
+        """usb-send-packet-bytes"""
+        remaining = self.total_bytes - index * MAX
+        return min(remaining, MAX) if remaining > 0 else 0
+
+    def packet_buffer(self, index):
+        """usb-send-packet-buffer"""
+        return (self.packet_parity + index) & 1
+
+    def fill_next(self):
+        """usb-fill-next-send-packet"""
+        index = self.packets_filled
+        if index >= self.packets_total:
+            return False
+        nbytes = self.packet_bytes(index)
+        data = self.source[index * MAX:index * MAX + nbytes]
+        assert len(data) == nbytes
+        buffer = self.packet_buffer(index)
+        # usb-arm-send-buffer takes the PID from the buffer, not the index
+        self.hw.arm(buffer, buffer & 1, data)
+        self.packets_filled += 1
+        return True
+
+    def start(self, source):
+        """usb-start-double-buffered-send"""
+        self.busy = True
+        self.source = source
+        self.total_bytes = len(source)
+        self.packets_filled = 0
+        self.packets_done = 0
+        self.packets_total = self.packet_count(len(source))
+        self.fill_next()
+        self.fill_next()
+
+    def completion(self):
+        """usb-continue-double-buffered-send"""
+        self.packets_done += 1
+        self.fill_next()
+        if self.packets_done >= self.packets_total:
+            self.packet_parity = (
+                self.packet_parity + self.packets_total) & 1
+            self.busy = False
+            return True
+        return False
+
+
+def send_block(hw, drv, source, host_lag=0):
+    """Put one block through, returning the packets it became.
+
+    host_lag: extra polls the host makes before the completion is
+    serviced, so the case where both buffers drain before software gets a
+    look in is exercised.
+    """
+    first = len(hw.sent)
+    drv.start(source)
+    pending = 0
+    while True:
+        buffer = hw.send()
+        if buffer is None:
+            assert pending > 0, (
+                "the endpoint NAKed with a block in progress and nothing "
+                "waiting to be serviced"
+            )
+        else:
+            pending += 1
+        if pending and (buffer is None or pending > host_lag):
+            done = False
+            while pending and not done:
+                pending -= 1
+                done = drv.completion()
+            if done:
+                break
+    assert hw.idle(), "a buffer was left armed after the block finished"
+    return hw.sent[first:]
+
+
+def check(name, blocks, host_lag=0):
+    hw = Hardware()
+    drv = Driver(hw)
+    for block in blocks:
+        packets = send_block(hw, drv, block, host_lag)
+
+        expected = drv.packet_count(len(block))
+        assert len(packets) == expected, (
+            f"{name}: {len(block)} bytes became {len(packets)} packets, "
+            f"expected {expected}"
+        )
+        assert b"".join(packets) == block, (
+            f"{name}: {len(block)} bytes did not reassemble"
+        )
+        # a block that is a whole number of packets long must end in a
+        # zero length packet, and one that is not must not
+        if len(block) % MAX == 0:
+            assert len(packets[-1]) == 0, (
+                f"{name}: {len(block)} bytes divides exactly but the last "
+                f"packet carried {len(packets[-1])} bytes"
+            )
+        else:
+            assert len(packets[-1]) > 0, (
+                f"{name}: {len(block)} bytes does not divide exactly but "
+                f"ended in a zero length packet"
+            )
+        for packet in packets[:-1]:
+            assert len(packet) == MAX, (
+                f"{name}: a packet before the last carried {len(packet)}"
+            )
+    print(f"PASS {name} ({len(blocks)} blocks, {len(hw.sent)} packets, "
+          f"{hw.naks} NAKs)")
+
+
+def body(n, seed=0):
+    return bytes((seed + i) & 0xFF for i in range(n))
+
+
+def main():
+    # 1514 byte frame in an NTB: 25 packets, an odd count, so every block
+    # leaves the next one starting on the other buffer and the other PID
+    odd = body(1544, 1)
+    check("odd packet count, one block", [odd])
+    check("odd packet count, twenty blocks", [body(1544, i) for i in range(20)])
+
+    # a whole number of packets, so a zero length packet ends it: 25 again
+    check("even length plus ZLP", [body(1536, i) for i in range(10)])
+
+    # alternating, which is where a parity carried wrongly shows up
+    check("alternating parity", [odd, body(1536, 2)] * 6)
+
+    # a 60 byte acknowledgement: one packet, so every block flips parity
+    check("single packet blocks", [body(60, i) for i in range(12)])
+
+    # exactly one packet long, so two packets with the zero length one
+    check("exactly one packet", [body(64, i) for i in range(8)])
+
+    # lengths either side of every boundary that matters
+    sizes = [1, 63, 64, 65, 127, 128, 129, 60, 1514, 1536, 1544, 8192]
+    check("mixed lengths", [body(n, n) for n in sizes])
+    check("mixed lengths twice over", [body(n, n) for n in sizes] * 2)
+
+    # the host draining both buffers before software services either
+    check("host ahead by one", [body(1544, i) for i in range(8)], host_lag=1)
+    check("host ahead by two", [body(1544, i) for i in range(8)], host_lag=2)
+    check("mixed lengths, host ahead", [body(n, n) for n in sizes],
+          host_lag=1)
+
+    # the packet count formula on its own
+    drv = Driver(Hardware())
+    for nbytes, expected in ((0, 1), (1, 1), (63, 1), (64, 2), (65, 2),
+                             (127, 2), (128, 3), (1536, 25), (1544, 25),
+                             (1545, 25), (1600, 26)):
+        got = drv.packet_count(nbytes)
+        assert got == expected, (
+            f"packet count: {nbytes} bytes gave {got}, expected {expected}")
+    print("PASS packet count including the terminating zero length packet")
+
+    print("\nAll transmit double buffer checks passed")
+
+
+if __name__ == "__main__":
+    main()

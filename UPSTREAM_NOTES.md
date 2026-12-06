@@ -401,41 +401,57 @@ So the cheap change is worth making and the interface change is not,
 on this evidence. It is recorded here only so the measurement is not
 repeated.
 
-## 7. One segment per round trip, cause not found
+## 7. One segment per round trip: found, and not a defect here
 
-Not a defect report. A measurement that is not explained by anything
-found in the source, recorded in case it is already understood.
+Withdrawn as a defect report. The cause was in this fork's USB layer, not
+in zeptoIP.
 
-Over the NCM link a server sends one segment, waits for its
-acknowledgement, then sends the next. The capture is always strictly
-`segment, ack, segment, ack`, never several segments followed by several
-acknowledgements, on every connection.
+The capture pattern - segment, ack, segment, ack, never several segments
+in flight - is a consequence of how long a segment took to reach the
+wire, not of the sender waiting for anything. The NCM data endpoints were
+single buffered: one packet left per interrupt, and the endpoint had
+nothing to offer between a packet completing and software copying the
+next one in. A 1514 byte frame in an NTB is 25 packets of 64 bytes, so a
+segment cost 25 bus turnarounds. The host's acknowledgement arrived long
+before the next segment was ready, which reads as stop-and-wait.
 
-This is not the window. `out-packet-window` is taken from the incoming
-SYN, which advertised 64240, and `max-out-packets` is 16, so `send-packet?`
-permits fifteen more segments in flight than are observed. `put-buffer` on
-the frame interface's queue does not wait for the frame to be consumed; it
-spins on `poll-put-buffer` and returns as soon as there is queue space,
-and the queue is four deep.
+The arithmetic already in this note settles it. Two output buffer sizes
+were measured: 4096 gave about 18 segments in 147.5 ms, 2048 about 23 in
+186.4 ms. Fitting the time of a send call as a fixed cost plus a cost per
+segment gives 9.4 ms a segment and a fixed cost of -2.7 ms, which is zero
+within the error of two points. All of it is per segment. 25 packets at
+the 0.34 ms a packet measured on the receive side is 8.5 ms, against the
+8.2 ms measured.
 
-### Measured
+`send-packet?` was never the constraint, and neither was the window.
 
-The cost is **8.2 ms per segment and independent of segment size.**
-Halving the output buffer from 4096 to 2048 keeps the bytes of a page the
-same, takes the segment count from about 18 to about 23, and the time
-inside the write from 147.5 ms to 186.4 ms: 8.2 and 8.1 ms a segment
-respectively, across a 2.2 times difference in segment size. So it is
-fixed overhead per segment, not checksum or copy work.
+### What is worth reporting
 
-Counters in the NCM driver confirm the sender never gets ahead: 33 frames
-in 33 transfer blocks for one page, so at no point were two frames queued
-together. The frame interface packs several datagrams into one USB
-transfer when it can, and it never can.
+`send-tcp-endpoint` does not return until every byte of the call has been
+acknowledged: its loop ends only on `endpoint-send-done?`, which wants
+`out-packet-count` at zero and `acked-out-packet-offset` equal to
+`out-packet-bytes`. So the most that can be in flight is the length of
+one call, and the window drains at every call boundary.
 
-Over 18 segments this is roughly 148 ms, about half the page time after
-items 5 and 6 are fixed. If the sender did keep the window full, the
-per-segment overhead would also be amortised across the datagrams of one
-USB transfer, so the two compound.
+That is a consequence of zero-copy rather than an oversight.
+`start-out-packets` keeps the caller's address and the stack transmits
+from the caller's buffer, so returning earlier would let a caller
+overwrite data a retransmission still needs. It is recorded because the
+measurement above shows the call boundary currently costs nothing
+measurable next to the per packet cost - there is nothing to act on until
+a transmit path is fast enough for it to matter. On this fork it now is:
+with both endpoint buffers in use, most of the 8.2 ms should go, at which
+point throughput becomes bytes per call divided by a round trip, and
+`out-buffer-size` at 512 means one segment per round trip for real.
+
+Two things follow for anyone tuning it:
+
+- `out-buffer-size` in `http_server.fs` bounds in-flight data to one
+  call. 512 is a single segment. Larger is better up to the peer's
+  window, and the cost is RAM.
+- a caller must keep its buffer valid for the whole call, which blocking
+  enforces. If that ever becomes non-blocking, either the contract needs
+  documenting or the stack needs to copy.
 
 ## Not a defect, but easy to fall into
 

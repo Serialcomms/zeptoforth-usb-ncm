@@ -21,6 +21,7 @@ for check in \
   checks/check_descriptors.py \
   checks/check_ntb.py \
   checks/check_double_buffer.py \
+  checks/check_double_buffer_tx.py \
   checks/check_interface_logic.py \
   checks/check_lfn.py
 do

@@ -278,7 +278,6 @@ begin-module usb-class-ncm
   variable ncm-tx-sequence
 
   \ Does the block being sent need a zero length packet to end it?
-  variable ncm-tx-zlp?
 
   \ Called on the NCM task with each Ethernet frame received from the
   \ host: ( addr bytes -- ).  The buffer is only valid for the call.
@@ -463,16 +462,15 @@ begin-module usb-class-ncm
   ;
 
   \ The data endpoints go live only with alternate setting 1
+  \ Both data endpoints get both of their hardware buffers.  A 1514 byte
+  \ frame is 24 packets arriving or 25 going out at this packet size, and
+  \ with one buffer each of them costs a full bus turnaround: the host is
+  \ held off at every packet in, and the endpoint has nothing to offer
+  \ between packets out.  The notification endpoint keeps one buffer; it
+  \ carries one short notification at a time and gains nothing.
   : init-ncm-data-endpoints ( -- )
     ncm-data-packet-size true  USB_EP_TYPE_BULK
-      ncm-data-ep EP2-to-Host init-usb-endpoint-x
-    \ Two buffers on the receive endpoint, so the host can be delivering
-    \ one packet while the last is copied out.  A 1514 byte frame is 24
-    \ packets at this packet size, and with one buffer the host is held
-    \ off at every one of them.  The transmit endpoint keeps one buffer
-    \ for now: it carries a 60 byte acknowledgement per received frame,
-    \ which is one packet, and the end of transfer and zero length packet
-    \ logic it would share is better changed on its own.
+      ncm-data-ep EP2-to-Host init-usb-double-buffered-endpoint-x
     ncm-data-packet-size false USB_EP_TYPE_BULK
       ncm-data-ep EP2-to-Pico init-usb-double-buffered-endpoint-x
   ;
@@ -1000,10 +998,11 @@ begin-module usb-class-ncm
     ndp ncm-write-tx-ndp
     \ a block that is a whole number of packets long needs a zero length
     \ packet to tell the host where it ends
-    total ncm-data-packet-size 1 - and 0= ncm-tx-zlp? !
     1 ncm-tx-sequence +!
-    0 EP2-to-Host processed-bytes !
-    EP2-to-Host total ncm-tx-ntb usb-start-transfer-to-host
+    \ a block that is a whole number of packets long needs a zero length
+    \ packet to tell the host where it ends; usb-send-packet-count counts
+    \ one in, so there is nothing to remember here
+    EP2-to-Host total ncm-tx-ntb usb-start-double-buffered-send
     0 ncm-tx-datagram-count !
     true
   ;
@@ -1023,24 +1022,13 @@ begin-module usb-class-ncm
 
   \ Data endpoint buffer completion, to the host.  A block is longer than
   \ one packet, so the rest of it is sent from here a packet at a time.
+  \ One packet of the block has gone.  The next is already with the
+  \ hardware, so this prepares the one after it and nothing waits.
   : ep2-handler-to-host ( -- )
-    EP2-to-Host usb-update-transfer-bytes
-    EP2-to-Host usb-toggle-data-pid
-    EP2-to-Host usb-update-endpoint-byte-counts
-    EP2-to-Host usb-get-next-packet-size-to-host { next-bytes }
-    next-bytes 0> if
-      EP2-to-Host next-bytes EP2-to-Host usb-get-continue-source-address
-      usb-build-data-packet
-      EP2-to-Host next-bytes usb-send-data-packet
-    else
-      ncm-tx-zlp? @ if
-        false ncm-tx-zlp? !
-        EP2-to-Host 0 usb-send-data-packet
-      else
-        false EP2-to-Host endpoint-busy? !
-        1 ncm-tx-event !
-        0 ncm-task @ notify
-      then
+    EP2-to-Host usb-continue-double-buffered-send if
+      false EP2-to-Host endpoint-busy? !
+      1 ncm-tx-event !
+      0 ncm-task @ notify
     then
   ;
 
@@ -1256,7 +1244,6 @@ begin-module usb-class-ncm
     true ncm-stage-on? !
     0 ncm-tx-sequence !
     ncm-begin-tx-ntb
-    false ncm-tx-zlp? !
     0 ncm-frame-handler !
     0 ncm-tx-handler !
     init-ncm-counters

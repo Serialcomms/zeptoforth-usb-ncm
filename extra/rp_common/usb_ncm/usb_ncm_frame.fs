@@ -19,7 +19,7 @@
 \ SOFTWARE.
 
 \ FILE     extra/rp_common/usb_ncm/usb_ncm_frame.fs
-\ VERSION  V04  2026-12-06
+\ VERSION  V05  2026-12-06
 \
 \ grep VERSION for the copy on disk, and usb-ncm-frame-version on the
 \ console for the copy actually loaded.  Those are different questions: a
@@ -139,7 +139,7 @@ begin-module usb-ncm-frame
   \ can answer it, and a wrong answer here explains more than a capture
   \ will.
   : usb-ncm-frame-version ( -- )
-    ." usb_ncm_frame V04 2026-12-06" cr
+    ." usb_ncm_frame V05 2026-12-06" cr
   ;
 
   \ MEASUREMENT: where a transmitted frame's time goes, as far as it can
@@ -176,6 +176,8 @@ begin-module usb-ncm-frame
   variable tx-send-time
   variable tx-send-count
   variable tx-pumps-empty
+  variable tx-t-empty
+  variable tx-send-empty-time
 
   \ zeptoIP has handed us a frame
   : mark-tx-put ( -- )
@@ -208,20 +210,30 @@ begin-module usb-ncm-frame
       now swap - tx-fill-time +!
       1 tx-fill-count +!
       now tx-t-filled !
+      0 tx-t-empty !
     else
       1 tx-pumps-empty +!
       0 tx-t-filled !
+      \ CONTROL: time the empty cycle too.  ncm-send-tx-ntb returns on its
+      \ first line when the block carries nothing, so this interval holds
+      \ two systick reads and a comparison and nothing else.  If it comes
+      \ out near the real send, these stages are not measuring their own
+      \ contents and there is no point optimising what is named in them.
+      now tx-t-empty !
     then
     0 tx-t-pump !
   ;
 
   \ The block has gone to the endpoint
   : mark-tx-sent ( -- )
+    systick-counter { now }
     tx-t-filled @ ?dup if
-      systick-counter swap - tx-send-time +!
+      now swap - tx-send-time +!
       1 tx-send-count +!
     then
+    tx-t-empty @ ?dup if now swap - tx-send-empty-time +! then
     0 tx-t-filled !
+    0 tx-t-empty !
   ;
 
   \ Report it alongside the class driver's own totals
@@ -231,7 +243,8 @@ begin-module usb-ncm-frame
     ." tx queue " tx-queue-time @ . ." over " tx-queue-count @ . cr
     ." tx fill "  tx-fill-time @ .  ." over " tx-fill-count @ . cr
     ." tx send "  tx-send-time @ .  ." over " tx-send-count @ . cr
-    ." tenths of a ms, empty pumps " tx-pumps-empty @ . cr
+    ." tx none "  tx-send-empty-time @ . ." over " tx-pumps-empty @ . cr
+    ." tenths of a ms" cr
   ;
 
   : usb-ncm-stage-clear ( -- )
@@ -247,6 +260,8 @@ begin-module usb-ncm-frame
     0 tx-send-time !
     0 tx-send-count !
     0 tx-pumps-empty !
+    0 tx-t-empty !
+    0 tx-send-empty-time !
   ;
 
   \ Take a frame the host sent us.  This runs on the class driver's task.

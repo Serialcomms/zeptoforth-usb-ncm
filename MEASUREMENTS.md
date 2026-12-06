@@ -58,26 +58,46 @@ a transmit.
 
 ## Where a transmitted frame's time goes
 
-Same run, 2016 transmitted frames against 2019 received: zeptoIP
-acknowledges every frame, so each one received produces one sent.
+2490432 bytes in 10419 ms, 239 KB/s, 2020 frames received and 2018 sent:
+zeptoIP acknowledges every frame, so each one received produces one sent.
 
 | stage | per frame | |
 | --- | --- | --- |
-| queue | 0.60 ms | zeptoIP handing it over to the class task taking it |
-| build | 0.58 ms | assembling the block and submitting it to the endpoint |
+| queue | 0.65 ms | zeptoIP handing it over to the class task taking it |
+| fill | 0.34 ms | moving it into the block and writing the headers |
+| send | 0.36 ms | `ncm-send-tx-ntb`, which arms the endpoint |
 
-Only two of the four points on the path are reachable without rebuilding
-the kernel, so the USB transfer itself is not included.
+Only three of the four points on the path are reachable without
+rebuilding the kernel, so the USB transfer itself is not included.
 
-Device-side work across both directions is therefore 2.38 ms of a 5.08 ms
-per-frame budget, 47%, where before the transmit side was measured it
-looked like 23%.
+Device-side work across both directions is 2.61 ms of a 5.16 ms per-frame
+budget, 51%. Before the transmit side was measured at all it looked like
+23%.
+
+The first split of the transmit build, in V03, divided all three stages
+by one interval count and read 0.18 ms for the send. That was wrong. The
+transmit handler runs twice per frame - once when zeptoIP queues a frame,
+once more when the endpoint completes and the queue is already empty -
+and `ncm-send-tx-ntb` returns at once on an empty block, so the average
+mixed 2018 real sends with 2009 early returns. V04 counts each stage over
+its own intervals.
+
+An empty block is never transmitted, so the second pump costs a task wake
+and nothing on the bus.
+
+None of the three figures is justified by the work named against it. The
+fill stage moves 60 bytes and updates three variables; 0.34 ms is around
+51000 cycles at 150 MHz. The send stage writes about 30 bytes of header
+and arms an endpoint. Before any of it is optimised, the next measurement
+asks whether these windows are measuring their own contents at all: the
+class task alternates receive and transmit in one loop, and an interrupt
+landing inside a window is charged to that window.
 
 ### This corrects the 8.2 ms figure
 
 The HTTP work measured 8.2 ms a segment transmitting, independent of
 segment size, and that was read as the cost of putting a frame on the
-wire. It is not. The device-side cost of a transmit is 1.18 ms; the rest
+wire. It is not. The device-side cost of a transmit is 1.35 ms; the rest
 of the 8.2 ms was waiting.
 
 So the transmit path is not slow in the way the earlier note implies. The
@@ -88,8 +108,8 @@ one.
 
 Receive and transmit therefore have separate limits:
 
-- receive is bound by per-frame work, now about half measured, plus the
-  USB transfer of a full size frame
+- receive is bound by per-frame work, now about half of it measured, plus
+  the USB transfer of a full size frame
 - transmit is bound by the window never being filled, not by per-frame
   cost
 

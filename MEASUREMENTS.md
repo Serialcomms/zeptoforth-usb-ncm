@@ -85,13 +85,33 @@ its own intervals.
 An empty block is never transmitted, so the second pump costs a task wake
 and nothing on the bus.
 
+### The stages measure their own contents, mostly
+
 None of the three figures is justified by the work named against it. The
 fill stage moves 60 bytes and updates three variables; 0.34 ms is around
-51000 cycles at 150 MHz. The send stage writes about 30 bytes of header
-and arms an endpoint. Before any of it is optimised, the next measurement
-asks whether these windows are measuring their own contents at all: the
-class task alternates receive and transmit in one loop, and an interrupt
-landing inside a window is charged to that window.
+51000 cycles at 150 MHz. So either the code is slow or the windows are
+charging themselves for something else: the class task alternates receive
+and transmit in one loop, and an interrupt landing inside a window is
+charged to that window.
+
+The empty pump cycle settles it. `ncm-send-tx-ntb` returns on its first
+line when the block carries nothing, so that interval holds two systick
+reads and a comparison, and V05 times it as a control.
+
+| | per interval | |
+| --- | --- | --- |
+| none | 0.077 ms | the control: an interval with nothing in it |
+| send | 0.354 ms | 4.6 times the control |
+
+So there is real signal in the stages. Taking the floor off: queue 0.56,
+fill 0.27, send 0.28, and 1.11 ms rather than 1.34 ms a transmitted
+frame.
+
+The floor is a lower bound on the artifact and not a measurement of it.
+0.077 ms is 11500 cycles for two variable reads and a comparison, which
+is itself far too long, so something lands inside even an empty window
+and will land more often inside a longer one. The correction below is
+therefore the most that can be claimed, not the truth.
 
 ### This corrects the 8.2 ms figure
 

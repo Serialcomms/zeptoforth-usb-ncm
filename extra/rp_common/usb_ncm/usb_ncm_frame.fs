@@ -112,6 +112,27 @@ begin-module usb-ncm-frame
   \ with no argument for an object, so this is how they find it.
   variable the-usb-ncm-frame-interface
 
+  \ MEASUREMENT: how long the stack holds a frame, which splits the time
+  \ after the handoff into work and waiting.  The accumulator lives here
+  \ rather than beside the others so that adding it needs no rebuild;
+  \ ncm-stage! takes any address.
+  \
+  \ With this, the stage after handoff is the stack's own processing of a
+  \ frame, and rest becomes the wait for the host's next one.
+  variable usb-ncm-stage-process
+  0 usb-ncm-stage-process !
+
+  \ Report it alongside the class driver's own totals
+  : usb-ncm-stage-report. ( -- )
+    usb-class-ncm::ncm-stage-report.
+    ." process " usb-ncm-stage-process @ . ." tenths of a ms" cr
+  ;
+
+  : usb-ncm-stage-clear ( -- )
+    usb-class-ncm::ncm-stage-clear
+    0 usb-ncm-stage-process !
+  ;
+
   \ Take a frame the host sent us.  This runs on the class driver's task.
   : usb-ncm-rx-frame { addr bytes -- }
     \ MEASUREMENT: the task waking to this frame being handed over
@@ -240,6 +261,8 @@ begin-module usb-ncm-frame
 
     \ Retire a received frame
     :noname ( self -- )
+      \ MEASUREMENT: the stack taking the frame to finishing with it
+      usb-ncm-stage-process ncm-stage!
       usb-ncm-rx-queue retire-buffer
     ; define retire-rx-frame
 

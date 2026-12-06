@@ -252,6 +252,24 @@ begin-module usb-class-ncm
   \ software empties a buffer or only when the hardware fills one is not
   \ stated in terms this can rely on, so the order is tracked here and
   \ the register is only compared against it.
+  \ Does the block being sent need a zero length packet after it to tell
+  \ the host where it ends.  Only the single buffered path below needs
+  \ this: usb-send-packet-count counts the packet in instead.
+  variable ncm-tx-zlp?
+
+  \ Transmit using both hardware buffers.  The receive side of this has
+  \ been run on hardware; the transmit side has not, and if the
+  \ assumptions about the sending half of a buffer control register are
+  \ wrong the link carries nothing out at all, which presents as the
+  \ address never being obtained.
+  \
+  \ To fall back to one packet per interrupt, which is what shipped
+  \ before, set this false and then unplug and replug the link: it is
+  \ read when the host selects the data interface's alternate setting,
+  \ and re-plugging is what makes the host select it again.  The console
+  \ is on UART, so it survives both.
+  variable ncm-tx-double-buffered?
+
   variable ncm-rx-next-buffer
 
   \ How often a drain stopped on its own limit with a buffer still
@@ -468,9 +486,18 @@ begin-module usb-class-ncm
   \ held off at every packet in, and the endpoint has nothing to offer
   \ between packets out.  The notification endpoint keeps one buffer; it
   \ carries one short notification at a time and gains nothing.
+  : init-ncm-tx-endpoint ( -- )
+    ncm-tx-double-buffered? @ if
+      ncm-data-packet-size true USB_EP_TYPE_BULK
+        ncm-data-ep EP2-to-Host init-usb-double-buffered-endpoint-x
+    else
+      ncm-data-packet-size true USB_EP_TYPE_BULK
+        ncm-data-ep EP2-to-Host init-usb-endpoint-x
+    then
+  ;
+
   : init-ncm-data-endpoints ( -- )
-    ncm-data-packet-size true  USB_EP_TYPE_BULK
-      ncm-data-ep EP2-to-Host init-usb-double-buffered-endpoint-x
+    init-ncm-tx-endpoint
     ncm-data-packet-size false USB_EP_TYPE_BULK
       ncm-data-ep EP2-to-Pico init-usb-double-buffered-endpoint-x
   ;
@@ -1000,9 +1027,15 @@ begin-module usb-class-ncm
     \ packet to tell the host where it ends
     1 ncm-tx-sequence +!
     \ a block that is a whole number of packets long needs a zero length
-    \ packet to tell the host where it ends; usb-send-packet-count counts
-    \ one in, so there is nothing to remember here
-    EP2-to-Host total ncm-tx-ntb usb-start-double-buffered-send
+    \ packet to tell the host where it ends.  usb-send-packet-count counts
+    \ one in; the single buffered path has to remember it.
+    total ncm-data-packet-size 1 - and 0= ncm-tx-zlp? !
+    ncm-tx-double-buffered? @ if
+      EP2-to-Host total ncm-tx-ntb usb-start-double-buffered-send
+    else
+      0 EP2-to-Host processed-bytes !
+      EP2-to-Host total ncm-tx-ntb usb-start-transfer-to-host
+    then
     0 ncm-tx-datagram-count !
     true
   ;
@@ -1022,10 +1055,38 @@ begin-module usb-class-ncm
 
   \ Data endpoint buffer completion, to the host.  A block is longer than
   \ one packet, so the rest of it is sent from here a packet at a time.
-  \ One packet of the block has gone.  The next is already with the
-  \ hardware, so this prepares the one after it and nothing waits.
+  \ One packet has gone, with nothing behind it: copy the next one in and
+  \ send it.  This is what shipped before both buffers were used, kept as
+  \ the fallback.
+  : ncm-tx-packet-done-single ( -- done? )
+    EP2-to-Host usb-update-transfer-bytes
+    EP2-to-Host usb-toggle-data-pid
+    EP2-to-Host usb-update-endpoint-byte-counts
+    EP2-to-Host usb-get-next-packet-size-to-host { next-bytes }
+    next-bytes 0> if
+      EP2-to-Host next-bytes EP2-to-Host usb-get-continue-source-address
+      usb-build-data-packet
+      EP2-to-Host next-bytes usb-send-data-packet
+      false
+    else
+      ncm-tx-zlp? @ if
+        false ncm-tx-zlp? !
+        EP2-to-Host 0 usb-send-data-packet
+        false
+      else
+        true
+      then
+    then
+  ;
+
+  \ One packet of the block has gone.  With both buffers in use the next
+  \ is already with the hardware, so this only prepares the one after it.
   : ep2-handler-to-host ( -- )
-    EP2-to-Host usb-continue-double-buffered-send if
+    ncm-tx-double-buffered? @ if
+      EP2-to-Host usb-continue-double-buffered-send
+    else
+      ncm-tx-packet-done-single
+    then if
       false EP2-to-Host endpoint-busy? !
       1 ncm-tx-event !
       0 ncm-task @ notify
@@ -1201,6 +1262,7 @@ begin-module usb-class-ncm
     \ the hardware disagrees with the software over whose turn it is, and
     \ a full drain says a drain stopped on its own limit.
     ." drains at limit:  " ncm-rx-drain-full @ . cr
+    ." two buffers out:  " ncm-tx-double-buffered? @ if ." yes" else ." no" then cr
   ;
 
   \ ------------------------------------------------------------------
@@ -1242,6 +1304,8 @@ begin-module usb-class-ncm
     -1 ncm-rx-stalled-buffer !
     0 ncm-rx-drain-full !
     true ncm-stage-on? !
+    true ncm-tx-double-buffered? !
+    false ncm-tx-zlp? !
     0 ncm-tx-sequence !
     ncm-begin-tx-ntb
     0 ncm-frame-handler !

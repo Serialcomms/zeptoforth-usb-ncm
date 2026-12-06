@@ -522,6 +522,15 @@ begin-module usb-core
   \ packet that never completes.  Nothing here aborts or clears a buffer,
   \ which is why none of those paths exists.
 
+  \ AVAILABLE crosses into the USB clock domain, so the hardware can act
+  \ on it before the rest of the half has landed.  On RP2040 the gap is
+  \ made explicitly; RP2350 does not need it.
+  : usb-buffer-sync-delay ( -- )
+    [ rp2040? ] [if]
+      code[ b> >mark b> >mark b> >mark b> >mark b> >mark b> >mark ]code
+    [then]
+  ;
+
   \ Buffer 0 sits in the low half of the buffer control register and
   \ buffer 1 in the high half.  The halves are written one at a time: a
   \ 32 bit write to arm one buffer would rewrite the other, which the
@@ -543,7 +552,7 @@ begin-module usb-core
   \ buffer out of turn would break the agreement and the host would see a
   \ sequence error, so the endpoint is only ever started by arming both.
   : endpoint-buffer-pid { buffer -- pid }
-    buffer 1 and if USB_BUF_CTRL_DATA1_PID else 0 then
+    buffer 1 and if USB_BUF_CTRL_DATA1_PID else USB_BUF_CTRL_DATA0_PID then
   ;
 
   \ Bit position of this endpoint and direction in the status registers:
@@ -577,15 +586,15 @@ begin-module usb-core
   : usb-arm-receive-buffer { buffer endpoint -- }
     buffer endpoint endpoint-buffer-half { half }
     buffer endpoint-buffer-pid endpoint max-packet-size @ or half uh!
-    [ rp2040? ] [if]
-      code[ b> >mark b> >mark b> >mark b> >mark b> >mark b> >mark ]code
-    [then]
+    usb-buffer-sync-delay
     half uh@ USB_BUF_CTRL_AVAIL or half uh!
   ;
 
   \ Start a double buffered receive endpoint.  Both buffers go down, in
   \ order, so the PID agreement above holds from the first packet.
   : usb-start-double-buffered-receive { endpoint -- }
+    \ there is a receive outstanding on this endpoint from here until the
+    \ interface is taken down, rather than one per packet
     true endpoint endpoint-busy? !
     0 endpoint transfer-bytes !
     0 endpoint usb-arm-receive-buffer
@@ -594,9 +603,7 @@ begin-module usb-core
 
   \ Set buffer available to Host - final step in sending data packet
   : usb-set-buffer-available { buffer-available endpoint -- }
-    [ rp2040? ] [if]
-      code[ b> >mark b> >mark b> >mark b> >mark b> >mark b> >mark ]code
-    [then]
+    usb-buffer-sync-delay
     buffer-available endpoint buffer-control @ bis!
   ;
 

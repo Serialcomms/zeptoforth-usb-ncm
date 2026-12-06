@@ -753,16 +753,16 @@ begin-module usb-class-ncm
     then
   ;
 
-  \ Data endpoint buffer completion, from the host.  Assembling the NTB
-  \ here is bounded work; what to do with a complete one is not, so that
-  \ goes to the task.  The endpoint stays unarmed until the task has
-  \ finished with the buffer.
   \ Move on to the other buffer
   : ncm-advance-rx-buffer ( -- )
     ncm-rx-next-buffer @ 1+ 1 and ncm-rx-next-buffer !
   ;
 
-  \ Note any disagreement with the hardware over whose turn it is
+  \ Note any disagreement with the hardware over whose turn it is.  This
+  \ is only meaningful with a packet actually waiting: between packets
+  \ software has moved on to the next buffer and the hardware has not
+  \ filled it yet, so the two differ in ordinary running.  It is called
+  \ from ncm-take-rx-buffer, which only runs on a filled buffer.
   : ncm-check-rx-buffer ( -- )
     EP2-to-Pico endpoint-buffer-to-handle ncm-rx-next-buffer @ <> if
       1 ncm-rx-buffer-mismatch +!
@@ -784,7 +784,6 @@ begin-module usb-class-ncm
   \ hardware has put a packet in it.
   : ncm-rx-buffer-waiting? ( -- buffer waiting? )
     ncm-rx-stalled-buffer @ -1 <> if 0 false exit then
-    ncm-check-rx-buffer
     ncm-rx-next-buffer @
     dup EP2-to-Pico endpoint-buffer-filled?
   ;
@@ -800,6 +799,7 @@ begin-module usb-class-ncm
   \ gave at the end of a block, without the per packet cost inside one.
   : ncm-take-rx-buffer ( buffer -- more? )
     0 { buffer bytes }
+    ncm-check-rx-buffer
     buffer EP2-to-Pico endpoint-buffer-length to bytes
     buffer EP2-to-Pico endpoint-buffer-address bytes ncm-append-rx-packet if
       bytes ncm-rx-ntb-complete? if
@@ -858,6 +858,12 @@ begin-module usb-class-ncm
   \ handler will not do on its own: its status bit was cleared when it
   \ last ran.  Interrupts are masked because the handler drains the same
   \ two buffers, and the limit keeps the masked stretch short.
+  \
+  \ Masking is only enough while the handler and this task are on the
+  \ same core, which they are: the task is spawned by whichever core
+  \ brings USB up, and that is the core the interrupt is enabled on.
+  \ Moving the task to the other core would need a lock here instead,
+  \ because disabling interrupts on one core does not mask the other.
   : ncm-resume-rx ( -- )
     0 ncm-rx-offset !
     disable-int

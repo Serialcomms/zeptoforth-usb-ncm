@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Model of the double buffered transmit path.
 
-VERSION V02 2026-12-07
+VERSION V03 2026-12-07
 
 Mirrors usb-send-packet-count, usb-send-packet-bytes,
 usb-send-packet-buffer, usb-fill-next-send-packet,
@@ -61,10 +61,13 @@ class Hardware:
 class Driver:
     """The transmit path in usb_core.fs."""
 
-    def __init__(self, hardware, drain=True):
+    def __init__(self, hardware, drain=True, idle_guard=True):
         # drain=False is the first version of this code, kept to show what
-        # it does: one completion counted per interrupt
+        # it does: one completion counted per interrupt.  idle_guard=False
+        # is the second version: a spurious event after the final packet
+        # re-applied the parity rotation.
         self.drain = drain
+        self.idle_guard = idle_guard
         self.hw = hardware
         self.total_bytes = 0
         self.source = b""
@@ -124,7 +127,15 @@ class Driver:
         buffer, and the handler clears the bits it read before
         dispatching. So everything finished is counted here, not one
         packet per call.
+
+        The same coalescing can set the bit again for a completion a
+        previous call already drained, so an event can arrive with the
+        transfer already over; the guard keeps it from re-applying the
+        parity rotation, which for an odd packet count flips the parity
+        and arms the buffer the hardware is not waiting for.
         """
+        if self.idle_guard and self.packets_done >= self.packets_total:
+            return False
         while self.packets_done < self.packets_filled:
             buffer = self.packet_buffer(self.packets_done)
             if not self.buffer_done(buffer):
@@ -264,6 +275,35 @@ def main():
     else:
         raise AssertionError(
             "counting one completion per interrupt should have stalled")
+
+    # a spurious completion event after a transfer is over must change
+    # nothing: the status bit can be set again for a completion already
+    # drained.  Before the guard it re-applied the parity rotation, and an
+    # odd packet count then armed the buffer the hardware was not waiting
+    # for: nothing was ever sent again.  Found on hardware as 64 byte
+    # frames (two packets, even, a no-op rotation) echoing sustained while
+    # anything larger (odd counts) wedged with transmit never ready.
+    hw = Hardware()
+    drv = Driver(hw)
+    send_block(hw, drv, body(1544, 5))          # 25 packets, odd
+    parity = drv.packet_parity
+    assert not drv.completion(), "a spurious event claimed a transfer over"
+    assert drv.packet_parity == parity, "a spurious event moved the parity"
+    send_block(hw, drv, body(1544, 6))          # must still go through
+    print("PASS spurious completion event after a transfer is ignored")
+
+    hw = Hardware()
+    drv = Driver(hw, idle_guard=False)
+    send_block(hw, drv, body(1544, 5))
+    drv.completion()                            # flips parity: 25 is odd
+    try:
+        send_block(hw, drv, body(1544, 6))
+    except AssertionError as caught:
+        assert "stalled" in str(caught), caught
+        print("PASS unguarded spurious event wedges, as it did on hardware")
+    else:
+        raise AssertionError(
+            "a spurious event without the guard should have wedged")
 
     print("\nAll transmit double buffer checks passed")
 

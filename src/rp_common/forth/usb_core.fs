@@ -716,7 +716,19 @@ begin-module usb-core
   \ stalls with it, because acknowledgements go out this way.  A 90 byte
   \ block carrying a 60 byte acknowledgement is two packets, so the first
   \ one is enough to do it.
+  \
+  \ The same coalescing cuts the other way once a transfer is over: the
+  \ bit can be set again for a completion a previous call already drained,
+  \ so an event can arrive with nothing outstanding.  Without the guard
+  \ below, such a call reported the transfer over again and re-applied the
+  \ parity rotation, which for a transfer of an odd number of packets
+  \ flips the parity: the next transfer then arms the buffer the hardware
+  \ is not waiting for, and since the hardware takes the buffers strictly
+  \ in turn, nothing is ever sent again.  Blocks of two packets were
+  \ immune, an even rotation being a no-op, which is why 64 byte frames
+  \ echoed sustained while anything larger wedged within seconds.
   : usb-continue-double-buffered-send { endpoint -- done? }
+    endpoint packets-done @ endpoint packets-total @ >= if false exit then
     begin
       endpoint packets-done @ endpoint packets-filled @ < if
         endpoint packets-done @ endpoint usb-send-packet-buffer

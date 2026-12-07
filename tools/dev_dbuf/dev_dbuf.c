@@ -680,6 +680,13 @@ static uint drain_out(struct usb_endpoint_configuration *ep) {
 // buffers and tests held_buffer: between arming the held buffer and
 // clearing the mark, an interrupt would see one still held and take
 // nothing, leaving the packet until whatever arrives next.
+// ... and take anything that arrived while the block was being dealt
+// with, which the interrupt handler will not do on its own: a packet
+// landing in the buffer that was still armed raised its interrupt while
+// the hold was in force, the handler correctly took nothing, and that
+// interrupt is now spent.  The Forth original drains here for exactly
+// this reason; the first version of this port did not, and wedged at the
+// first block whose next packet beat the resume.
 static void resume_out(struct usb_endpoint_configuration *ep) {
     uint32_t save = save_and_disable_interrupts();
     block_len = 0;
@@ -687,6 +694,7 @@ static void resume_out(struct usb_endpoint_configuration *ep) {
         arm_out(ep, (uint) ep->held_buffer);
         ep->held_buffer = -1;
     }
+    drain_out(ep);
     restore_interrupts(save);
 }
 

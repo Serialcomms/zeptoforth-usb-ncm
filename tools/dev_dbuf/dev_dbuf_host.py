@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 
-# VERSION V02 2026-12-07
+# VERSION V03 2026-12-07
 #
 # Host side of the double buffered loopback.  Derived from
 # pico-examples/usb/device/dev_lowlevel/dev_lowlevel_loopback.py,
@@ -66,6 +66,14 @@ def one(outep, inep, n):
     if n % PACKET == 0:
         outep.write(b"")
     got = bytes(inep.read(n, timeout=2000))
+    # A block that is a whole number of packets long comes back with a
+    # zero length packet after it, for the same reason one is sent: the
+    # device cannot otherwise say where the block ends.  Take it, or it
+    # is still in flight when the next write starts and the two sides
+    # deadlock, each waiting for the other.
+    if n % PACKET == 0:
+        tail = inep.read(PACKET, timeout=2000)
+        assert len(tail) == 0, f"expected a zero length packet, got {len(tail)} bytes"
     if got != sent:
         where = next((i for i in range(min(len(got), len(sent)))
                       if got[i] != sent[i]), min(len(got), len(sent)))

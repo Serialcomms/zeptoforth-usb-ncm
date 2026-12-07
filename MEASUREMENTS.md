@@ -296,3 +296,17 @@ The ladder so far: raw 64-byte bulk loopback 62 us in / 95 us out
 NCM plus lwIP iperf 6-7 Mbit/s one way; zeptoforth NCM plus zeptoIP iperf
 2.2 Mbit/s. A zeptoforth frame echo measured with the same host tool slots
 between the last two and splits Forth USB cost from zeptoIP cost.
+
+### Console cost control (ncm_raw echo V02, UART console, no CDC on the bus)
+
+Same figures as the CDC-console build to within noise (589 kB/s each way at
+1024+). An idle CDC function costs nothing: with no terminal attached the
+host submits no transfers to it. The ~11% console tax measured on the C
+project applies to an active console - open terminal, status traffic. The
+remaining ~3% to the 1216 kB/s ceiling is NTB headers and inter-transfer
+scheduling.
+
+Consequence for the Forth comparison: zeptoforth's console is an attached,
+active CDC channel during every run (words are typed into it), so its
+numbers carry the active-console tax the C baseline does not. Measure with
+the console quiet after launch, or allow up to ~11% of any gap for it.

@@ -247,3 +247,25 @@ figure suggested, as the transmit stages above show.
 - zeptoIP acknowledges every segment. RFC 1122 allows every second one.
 - A sender does not keep the window full: one segment per round trip,
   where `send-packet?` permits sixteen, for no reason found in the source.
+
+## Bare-metal packet-rate baseline (dev_dbuf V08, double-buffered, stall cleared)
+
+Pimoroni Pico Plus 2, full-speed, 64-byte bulk, pyusb host, 1 MiB each way:
+
+| path | us/packet | Mbit/s | % of 52.6 us bus ceiling |
+|---|---|---|---|
+| IN (device to host)  | 62 | 8.20 | 84% |
+| OUT (host to device) | 95 | 5.37 | 55% |
+
+Sink took 16392 interrupts for 16384 packets: unstalled, one interrupt per
+packet; coalescing appears only when the handler falls behind (forced-stall
+runs showed 2 buffers/interrupt sustained with zero loss). OUT is slower
+than IN because OUT credit returns only after the ISR drains and re-arms,
+so OUT carries the interrupt-to-rearm latency; IN buffers are pre-filled.
+A slower ISR therefore costs the OUT direction most.
+
+Context: C NCM stack 6-7 Mbit/s (79-92 us/packet equivalent) is close to
+this raw packet rate - the NCM and IP layers add little. zeptoforth
+single-buffered at 210-217 us/packet has roughly 2.2-3.4x the per-packet
+cost of bare metal; the double-buffered kernel (257ee5f1, 21a197f2) is the
+next measurement.

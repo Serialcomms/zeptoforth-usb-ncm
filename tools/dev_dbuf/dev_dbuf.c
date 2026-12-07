@@ -1108,6 +1108,10 @@ int main(void) {
                                | ((uint32_t) block[7] << 16)
                                | ((uint32_t) block[8] << 24);
                 char mode = (char) block[4];
+                // the stall is a correctness experiment; left on, a rate
+                // measurement measures the stall, as the first run showed:
+                // 8412 interrupts times 250 us was 2.1 of its 2.8 seconds
+                stall_us = 0;
                 for (uint32_t i = 0; i < MAX_BLOCK; i++) {
                     block[i] = (uint8_t) (i * 7 + 1);
                 }

@@ -269,3 +269,30 @@ this raw packet rate - the NCM and IP layers add little. zeptoforth
 single-buffered at 210-217 us/packet has roughly 2.2-3.4x the per-packet
 cost of bare metal; the double-buffered kernel (257ee5f1, 21a197f2) is the
 next measurement.
+
+## C NCM frame-path baseline (ncm_raw 0x88B5 echo, lib_pico_usb_NCM_N2)
+
+Pimoroni Pico Plus 2, Ubuntu cdc_ncm host, NTB 8192 in / 4096 out, transmit
+queue 8192 (iperf-matched), eth_timing_host.py, window 8, 5 s a size. Echo
+carries the full rate both ways at once.
+
+| frame bytes | frames/s | kB/s each way | Mbit/s each way |
+|---|---|---|---|
+| 64   | 3875 | 248 | 1.98 |
+| 256  | 1398 | 358 | 2.86 |
+| 512  |  994 | 509 | 4.07 |
+| 1024 |  573 | 587 | 4.69 |
+| 1514 |  389 | 589 | 4.71 |
+
+Zero corruption. At 1024+ bytes the aggregate (2 x 589 = 1178 kB/s) is 97%
+of the 1216 kB/s full-speed bulk ceiling: the C frame path saturates the
+bus. Small-frame rows are bound by the Python host tool, not the device.
+Round trip with one frame in flight is ~1.6 ms at 64 bytes, dominated by
+the host driver's NTB aggregation delay; it is a regression canary, not a
+device figure.
+
+The ladder so far: raw 64-byte bulk loopback 62 us in / 95 us out
+(dev_dbuf); NCM frame echo bus-saturated at 1024+ bytes (this table); C
+NCM plus lwIP iperf 6-7 Mbit/s one way; zeptoforth NCM plus zeptoIP iperf
+2.2 Mbit/s. A zeptoforth frame echo measured with the same host tool slots
+between the last two and splits Forth USB cost from zeptoIP cost.

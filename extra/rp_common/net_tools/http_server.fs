@@ -32,6 +32,10 @@
 \ Then execute from the base directory of zeptoforth:
 \ 
 \ utils/codeload3.sh -B 115200 -p <tty device> serial extra/rp_common/pico_w_net_ipv4_all.fs
+\
+\ or:
+\
+\ utils/codeload3.sh -B 115200 -p <tty device> serial extra/rp_common/pico_w_net_ipv6_all.fs
 \ 
 \ Afterwards, if you had not already installed the CYW43439 firmware, driver,
 \ and zeptoIP, make sure to reboot zeptoforth, either by executing:
@@ -436,6 +440,9 @@ begin-module net-http
       \ Close a connection
       method close-http ( self -- )
 
+      \ Test HTTP closing
+      method test-http-closing ( self -- )
+
     end-class
 
     <http-server> begin-implement
@@ -484,7 +491,7 @@ begin-module net-http
             -1 self http-buffer-offset +!
             true
           else
-            self closing? @ not if
+            self closing? @ not self do-http-key? or if
               self recv-data false
             else
               0 true
@@ -878,8 +885,17 @@ begin-module net-http
           self http-endpoint @ self http-interface @ close-tcp-endpoint
           self init-http-state
         then
-      ; define close-http
+      ; define close-http   
 
+      \ Test HTTP closing
+      :noname { self -- }
+        self http-endpoint @ ?dup if
+          endpoint-tcp-state@ TCP_CLOSE_WAIT = if
+            true self closing? !
+          then
+        then
+      ; define test-http-closing
+      
     end-implement
 
     \ Our HTTP servers
@@ -909,7 +925,11 @@ begin-module net-http
   end-module> import
 
   \ Get whether a connection is closing
-  : http-closing? ( -- closing? ) current-http-server dyn@ closing? @ ;
+  : http-closing? ( -- closing? )
+    current-http-server dyn@ { server }
+    server test-http-closing
+    server closing? @
+  ;
 
   \ Get the current method
   : http-method@ ( -- method ) current-http-server dyn@ http-method @ ;

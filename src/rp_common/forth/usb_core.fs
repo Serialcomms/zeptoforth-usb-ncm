@@ -547,7 +547,11 @@ begin-module usb-core
   ;
 
   \ Each buffer has its own region, laid out one after the other from the
-  \ endpoint's address
+  \ endpoint's address.  The stride is the maximum packet size, which is
+  \ right for the 64 byte bulk endpoints this is used on; whether the
+  \ hardware places a smaller endpoint's second buffer at its packet size
+  \ or at 64 has not been established here, so check before double
+  \ buffering one.
   : endpoint-buffer-address { buffer endpoint -- addr }
     endpoint dpram-address @ buffer 1 and endpoint max-packet-size @ * +
   ;

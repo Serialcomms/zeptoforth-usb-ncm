@@ -270,6 +270,16 @@ begin-module usb-class-ncm
   \ is on UART, so it survives both.
   variable ncm-tx-double-buffered?
 
+  \ What the transmit endpoint actually is, as opposed to what the next
+  \ link up will make it.  ncm-tx-double-buffered? is latched here when
+  \ the host selects the data interface's alternate setting, and the
+  \ sending code reads the latch.  Read live instead, a change to the
+  \ flag would take effect mid flight: the link stays up until the
+  \ replug, an ARP reply is enough to start a transfer in that window,
+  \ and single buffered code on a double buffered endpoint writes both
+  \ halves of a register the hardware is using one half of.
+  variable ncm-tx-two-buffers?
+
   variable ncm-rx-next-buffer
 
   \ How often a drain stopped on its own limit with a buffer still
@@ -487,7 +497,8 @@ begin-module usb-class-ncm
   \ between packets out.  The notification endpoint keeps one buffer; it
   \ carries one short notification at a time and gains nothing.
   : init-ncm-tx-endpoint ( -- )
-    ncm-tx-double-buffered? @ if
+    ncm-tx-double-buffered? @ ncm-tx-two-buffers? !
+    ncm-tx-two-buffers? @ if
       ncm-data-packet-size true USB_EP_TYPE_BULK
         ncm-data-ep EP2-to-Host init-usb-double-buffered-endpoint-x
     else
@@ -1030,7 +1041,7 @@ begin-module usb-class-ncm
     \ packet to tell the host where it ends.  usb-send-packet-count counts
     \ one in; the single buffered path has to remember it.
     total ncm-data-packet-size 1 - and 0= ncm-tx-zlp? !
-    ncm-tx-double-buffered? @ if
+    ncm-tx-two-buffers? @ if
       EP2-to-Host total ncm-tx-ntb usb-start-double-buffered-send
     else
       0 EP2-to-Host processed-bytes !
@@ -1082,7 +1093,7 @@ begin-module usb-class-ncm
   \ One packet of the block has gone.  With both buffers in use the next
   \ is already with the hardware, so this only prepares the one after it.
   : ep2-handler-to-host ( -- )
-    ncm-tx-double-buffered? @ if
+    ncm-tx-two-buffers? @ if
       EP2-to-Host usb-continue-double-buffered-send
     else
       ncm-tx-packet-done-single
@@ -1262,7 +1273,10 @@ begin-module usb-class-ncm
     \ the hardware disagrees with the software over whose turn it is, and
     \ a full drain says a drain stopped on its own limit.
     ." drains at limit:  " ncm-rx-drain-full @ . cr
-    ." two buffers out:  " ncm-tx-double-buffered? @ if ." yes" else ." no" then cr
+    ." two buffers out:  " ncm-tx-two-buffers? @ if ." yes" else ." no" then
+    ncm-tx-two-buffers? @ ncm-tx-double-buffered? @ <> if
+      ."  (changes at the next link up)"
+    then cr
   ;
 
   \ ------------------------------------------------------------------
@@ -1305,6 +1319,7 @@ begin-module usb-class-ncm
     0 ncm-rx-drain-full !
     true ncm-stage-on? !
     true ncm-tx-double-buffered? !
+    true ncm-tx-two-buffers? !
     false ncm-tx-zlp? !
     0 ncm-tx-sequence !
     ncm-begin-tx-ntb

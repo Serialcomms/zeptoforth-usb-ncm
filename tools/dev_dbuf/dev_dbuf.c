@@ -906,6 +906,9 @@ static void fault_putc(char c) {
 
 static void fault_puts(const char *t) {
     while (*t) {
+        if (*t == '\n') {
+            fault_putc('\r');
+        }
         fault_putc(*t++);
     }
 }
@@ -932,10 +935,17 @@ void isr_hardfault(void) {
     fault_item("\n  r2   ", frame[2]);
     fault_item("  r3   ", frame[3]);
     fault_item("\n  xpsr ", frame[7]);
+    fault_item("\n  sp   ", (uint32_t) frame);
     // configurable fault status, bus fault address, memmanage address
     fault_item("\n  cfsr ", *(volatile uint32_t *) 0xE000ED28u);
     fault_item("  bfar ", *(volatile uint32_t *) 0xE000ED38u);
     fault_item("  mmfar ", *(volatile uint32_t *) 0xE000ED34u);
+    // hard fault status says whether this was an escalation, and the
+    // secure fault registers say from what: this binary runs in the
+    // secure state, so a wild jump often lands as a secure fault first
+    fault_item("\n  hfsr ", *(volatile uint32_t *) 0xE000ED2Cu);
+    fault_item("  sfsr ", *(volatile uint32_t *) 0xE000EDE4u);
+    fault_item("  sfar ", *(volatile uint32_t *) 0xE000EDE8u);
     fault_puts("\n");
     while (1) {
         tight_loop_contents();

@@ -425,6 +425,12 @@ the 0.34 ms a packet measured on the receive side is 8.5 ms, against the
 
 `send-packet?` was never the constraint, and neither was the window.
 
+Measured since, from the other direction: a transmit test puts 64 byte
+packets out at 0.217 ms each, so a full frame is 5.43 ms rather than
+8.2 ms. The mechanism holds and is now confirmed twice, but the 8.2 ms
+was over attributed to it - it came from a 23 KB page, about 18 segments,
+on an older build. The per packet figure is the one to use.
+
 ### What is worth reporting
 
 `send-tcp-endpoint` does not return until every byte of the call has been

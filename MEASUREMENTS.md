@@ -174,6 +174,43 @@ packets at 0.34 ms is 8.5 ms against 8.2 ms measured.
 The transmit endpoint now has two buffers for the same reason the receive
 endpoint does. Not yet measured on hardware.
 
+## Transmit, measured at last
+
+2.65 MB in 10.0153 s, 271 KiB/s, reported by the host. The first
+transmit measurement of the project: until the connect handshake was
+fixed the client wrote into an endpoint still in TCP_SYN_SENT and
+faulted. This is with the transmit endpoint still single buffered, so it
+is the baseline the second buffer has to beat.
+
+Working back from it, through 4096 byte writes of three segments each,
+and 64 byte packets carrying a frame plus a 30 byte block header:
+
+| | |
+| --- | --- |
+| per segment | 4.92 ms |
+| per 64 byte packet | 0.217 ms |
+| a full 1514 byte frame, 25 packets | 5.43 ms |
+
+0.217 ms a packet against the 0.21 ms measured on the receive side. The
+per packet cost is now confirmed from both directions independently, on
+different code, which is the strongest evidence for it so far.
+
+Transmit at 271 KiB/s beats receive's 239 KiB/s before its second buffer,
+which looks odd until the reverse traffic is counted: a transmit test
+carries only small acknowledgements back, while a receive test has the
+device sending a frame for every frame it takes in.
+
+### This corrects the 8.2 ms a segment figure again
+
+A full frame transmits in 5.43 ms, not 8.2 ms. The mechanism in upstream
+note 7 stands and is now measured twice, but that number was over
+attributed to it: about 2.8 ms a segment of the HTTP measurement was
+something else. It was taken on an older build, before the ACK wake and
+the block path fix and with the receive window at 3000, and a 23 KB page
+is only about 18 segments, so connection setup is amortised over very
+few. Use 0.217 ms a packet, which is measured directly; do not use 8.2 ms
+as the cost of transmitting a segment.
+
 ## What the levers did, and did not, do
 
 Everything that gives more data per unit of work has failed to move the

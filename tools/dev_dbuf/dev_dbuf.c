@@ -891,6 +891,57 @@ static void report(uint32_t blocks, uint32_t len) {
     }
 }
 
+// ---------------------------------------------------------------------
+// When it dies, say where.  The default handler is a silent loop, which
+// on this board looks like the UART stopping mid word.  This one prints
+// the stacked registers and the fault status straight through the UART
+// registers: stdio cannot be used here, because the fault may have
+// happened while main held stdio's lock, and taking it again would turn
+// a report into a deadlock.
+// ---------------------------------------------------------------------
+
+static void fault_putc(char c) {
+    uart_putc_raw(uart_default, c);
+}
+
+static void fault_puts(const char *t) {
+    while (*t) {
+        fault_putc(*t++);
+    }
+}
+
+static void fault_hex(uint32_t v) {
+    for (int shift = 28; shift >= 0; shift -= 4) {
+        fault_putc("0123456789abcdef"[(v >> shift) & 0xF]);
+    }
+}
+
+static void fault_item(const char *name, uint32_t v) {
+    fault_puts(name);
+    fault_hex(v);
+}
+
+void isr_hardfault(void) {
+    uint32_t *frame;
+    __asm volatile ("mrs %0, msp" : "=r" (frame));
+    fault_puts("\n\nHARD FAULT\n");
+    fault_item("  pc   ", frame[6]);
+    fault_item("  lr   ", frame[5]);
+    fault_item("\n  r0   ", frame[0]);
+    fault_item("  r1   ", frame[1]);
+    fault_item("\n  r2   ", frame[2]);
+    fault_item("  r3   ", frame[3]);
+    fault_item("\n  xpsr ", frame[7]);
+    // configurable fault status, bus fault address, memmanage address
+    fault_item("\n  cfsr ", *(volatile uint32_t *) 0xE000ED28u);
+    fault_item("  bfar ", *(volatile uint32_t *) 0xE000ED38u);
+    fault_item("  mmfar ", *(volatile uint32_t *) 0xE000ED34u);
+    fault_puts("\n");
+    while (1) {
+        tight_loop_contents();
+    }
+}
+
 int main(void) {
     stdio_init_all();
     printf("USB double buffered loopback, derived from dev_lowlevel\n");

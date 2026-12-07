@@ -924,9 +924,20 @@ static void fault_item(const char *name, uint32_t v) {
     fault_hex(v);
 }
 
-void isr_hardfault(void) {
-    uint32_t *frame;
-    __asm volatile ("mrs %0, msp" : "=r" (frame));
+static void fault_report(uint32_t *frame) __attribute__((used));
+
+// Naked, because a compiled prologue pushes registers before the stack
+// pointer can be read, and every value reported is then two words below
+// the real frame.  The first report from hardware was exactly that: an
+// apparently impossible crash that was this handler misreading its own
+// stack.  Nothing may touch the stack before MSP is captured.
+void __attribute__((naked)) isr_hardfault(void) {
+    __asm volatile (
+        "mrs r0, msp\n"
+        "b fault_report\n");
+}
+
+static void fault_report(uint32_t *frame) {
     fault_puts("\n\nHARD FAULT\n");
     fault_item("  pc   ", frame[6]);
     fault_item("  lr   ", frame[5]);
@@ -946,6 +957,12 @@ void isr_hardfault(void) {
     fault_item("\n  hfsr ", *(volatile uint32_t *) 0xE000ED2Cu);
     fault_item("  sfsr ", *(volatile uint32_t *) 0xE000EDE4u);
     fault_item("  sfar ", *(volatile uint32_t *) 0xE000EDE8u);
+    // the words above the frame, in case anything else was pushed
+    fault_puts("\n  stack");
+    for (uint i = 8; i < 16; i++) {
+        fault_putc(' ');
+        fault_hex(frame[i]);
+    }
     fault_puts("\n");
     while (1) {
         tight_loop_contents();

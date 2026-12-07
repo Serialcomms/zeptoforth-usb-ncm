@@ -310,3 +310,35 @@ Consequence for the Forth comparison: zeptoforth's console is an attached,
 active CDC channel during every run (words are typed into it), so its
 numbers carry the active-console tax the C baseline does not. Measure with
 the console quiet after launch, or allow up to ~11% of any gap for it.
+
+## zeptoforth NCM frame-path baseline (usb_ncm_frame_echo V01, kernel with idle guard + masked start)
+
+Same board, host, tool and protocol as the C table above. Echo carries the
+full rate both ways at once; no IP stack loaded.
+
+| frame bytes | frames/s | kB/s each way | Mbit/s each way | % of C |
+|---|---|---|---|---|
+| 64   | 2075 | 133 | 1.06 | 54% |
+| 256  | 1234 | 316 | 2.53 | 88% |
+| 512  |  791 | 405 | 3.24 | 80% |
+| 1024 |  460 | 471 | 3.77 | 80% |
+| 1514 |  327 | 495 | 3.96 | 84% |
+
+Zero problems at every size. At 1514 the aggregate (2 x 495 = 990 kB/s) is
+81% of the bulk ceiling against C's 97%. Round trip beats the C stack at
+every size (749 vs 1728 us at 64 bytes): one frame per block, sent at
+once, against the C stack's aggregation. The 64-byte rows of both stacks
+are bounded in part by the Python host tool.
+
+Conclusion for the original performance question: the Forth USB/NCM frame
+path is within about 16% of bare-metal C and moves 3.96 Mbit/s each way
+simultaneously, while iperf over zeptoIP measured ~2.2 Mbit/s one way.
+The gap to C at the frame layer is small; the gap above it is zeptoIP and
+the frame-interface queues.
+
+Getting here surfaced two kernel transmit bugs, both now fixed, both
+model-pinned (checks/check_double_buffer_tx.py), both invisible below
+three packets a block: a spurious completion event after a transfer
+re-rotated the parity (odd packet counts wedge), and the unmasked start
+raced the completion handler's fill (torn second fill re-arms a passed
+buffer). Both wedged with transmit never ready.

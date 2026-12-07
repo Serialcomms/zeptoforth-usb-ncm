@@ -19,7 +19,7 @@
 \ SOFTWARE.
 
 \ FILE     extra/rp_common/usb_ncm_iperf_all.fs
-\ VERSION  V02  2026-12-06
+\ VERSION  V03  2026-12-07
 \
 \ grep VERSION for the copy on disk.  There is no module here to carry a
 \ version word; the files this loads have their own.
@@ -55,5 +55,6 @@ compile-to-flash
 
 #include extra/rp_common/net_tools/usb_ncm_ipv4_base.fs
 #include extra/rp_common/net_tools/iperf.fs
+#include extra/rp_common/net_tools/iperf_v02.fs
 
 compile-to-ram

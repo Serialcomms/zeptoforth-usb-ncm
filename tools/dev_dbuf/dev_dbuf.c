@@ -506,6 +506,60 @@ static volatile uint32_t sh_agree, sh_differ;
 static volatile uint8_t sh_hw[8], sh_sw[8];
 static volatile uint32_t sh_samples;
 
+// ---------------------------------------------------------------------
+// Copying to and from DPRAM.
+//
+// 0x50100000 sits in the ARMv8-M default Device memory region, where an
+// unaligned access always faults, including ones that are legal on SRAM.
+// The C library's memcpy is entitled to make them and does: its three
+// byte tail is one byte then one halfword, and the halfword lands on an
+// odd DPRAM address.  RP2040 never showed this because the M0+ faults on
+// every unaligned access, so its library never makes any; the M33 build
+// is allowed to on normal memory and cannot tell this is not normal
+// memory.
+//
+// Byte at a time is not needed.  Only the DPRAM side has the rule, so
+// these keep every DPRAM access aligned and move words once they can;
+// the SRAM side takes unaligned words without complaint.
+// ---------------------------------------------------------------------
+
+static void copy_from_dpram(uint8_t *dst, const volatile uint8_t *src, uint n) {
+    while (n && ((uintptr_t) src & 3u)) {
+        *dst++ = *src++;
+        n--;
+    }
+    while (n >= 4) {
+        uint32_t word = *(const volatile uint32_t *) src;
+        memcpy(dst, &word, 4);      // one str; SRAM takes it at any offset
+        src += 4;
+        dst += 4;
+        n -= 4;
+    }
+    while (n) {
+        *dst++ = *src++;
+        n--;
+    }
+}
+
+static void copy_to_dpram(volatile uint8_t *dst, const uint8_t *src, uint n) {
+    while (n && ((uintptr_t) dst & 3u)) {
+        *dst++ = *src++;
+        n--;
+    }
+    while (n >= 4) {
+        uint32_t word;
+        memcpy(&word, src, 4);      // one ldr; SRAM gives it at any offset
+        *(volatile uint32_t *) dst = word;
+        src += 4;
+        dst += 4;
+        n -= 4;
+    }
+    while (n) {
+        *dst++ = *src++;
+        n--;
+    }
+}
+
 // Buffer 0 is the low half of the buffer control register and buffer 1 the
 // high half.  The halves are written one at a time: a 32 bit write to arm
 // one would rewrite the other, which the hardware may be using.
@@ -556,7 +610,7 @@ static void arm_out(const struct usb_endpoint_configuration *ep, uint b) {
 static void arm_in(const struct usb_endpoint_configuration *ep, uint b,
                    const uint8_t *src, uint16_t len) {
     if (len) {
-        memcpy((void *) buf_data(ep, b), src, len);
+        copy_to_dpram(buf_data(ep, b), src, len);
     }
     arm(ep, b, (uint16_t) (buf_pid(b) | USB_BUF_CTRL_FULL | len));
 }
@@ -599,7 +653,7 @@ static uint drain_out(struct usb_endpoint_configuration *ep) {
         }
         if (block_len + len <= MAX_BLOCK) {
             if (len) {
-                memcpy(block + block_len, (void *) buf_data(ep, b), len);
+                copy_from_dpram(block + block_len, buf_data(ep, b), len);
             }
             block_len += len;
         } else {

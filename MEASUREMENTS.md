@@ -306,10 +306,10 @@ project applies to an active console - open terminal, status traffic. The
 remaining ~3% to the 1216 kB/s ceiling is NTB headers and inter-transfer
 scheduling.
 
-Consequence for the Forth comparison: zeptoforth's console is an attached,
-active CDC channel during every run (words are typed into it), so its
-numbers carry the active-console tax the C baseline does not. Measure with
-the console quiet after launch, or allow up to ~11% of any gap for it.
+Consequence for the Forth comparison: none in this test cycle - the
+zeptoforth test builds use the UART console with no CDC function on the
+bus, so their figures are as console-free as the C UART build's. The
+active-console caveat applies when CDC console builds return later.
 
 ## zeptoforth NCM frame-path baseline (usb_ncm_frame_echo V01, kernel with idle guard + masked start)
 

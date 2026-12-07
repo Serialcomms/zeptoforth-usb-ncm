@@ -916,7 +916,38 @@ int main(void) {
     printf("listening on EP1 OUT with both buffers\n");
 
     uint32_t blocks = 0;
+    uint64_t last_progress = time_us_64();
+    bool dumped = false;
     while (1) {
+        // Nothing has moved for two seconds: say exactly where everything
+        // stands, once, so a wedge reports itself instead of sitting
+        // silent.  The raw register halves are the part that matters -
+        // they show AVAILABLE, FULL, the PID and the length as the
+        // hardware sees them, not as this program believes them to be.
+        if (!dumped && time_us_64() - last_progress > 2000000) {
+            dumped = true;
+            printf("\nstuck after block %lu:\n", (unsigned long) blocks);
+            printf("  irqs %lu  ep1 out bits %lu drained %lu  "
+                   "ep2 in bits %lu drained %lu\n",
+                   (unsigned long) irq_count,
+                   (unsigned long) bits_seen[3], (unsigned long) drained[3],
+                   (unsigned long) bits_seen[4], (unsigned long) drained[4]);
+            printf("  out: next %u held %d block_len %lu ready %d  "
+                   "halves %04x %04x\n",
+                   out->next_buffer, out->held_buffer,
+                   (unsigned long) block_len, block_ready,
+                   *buf_half(out, 0), *buf_half(out, 1));
+            printf("  in: filled %lu done %lu total %lu parity %lu  "
+                   "halves %04x %04x\n",
+                   (unsigned long) in->packets_filled,
+                   (unsigned long) in->packets_done,
+                   (unsigned long) in->packets_total,
+                   (unsigned long) in->packet_parity,
+                   *buf_half(in, 0), *buf_half(in, 1));
+            printf("  buf_status %08lx  should_handle %08lx\n",
+                   (unsigned long) usb_hw->buf_status,
+                   (unsigned long) usb_hw->buf_cpu_should_handle);
+        }
         if (sink_done) {
             sink_done = false;
             memcpy(block, "DONE", 4);
@@ -964,6 +995,8 @@ int main(void) {
             in_done = false;
             resume_out(out);
             blocks++;
+            last_progress = time_us_64();
+            dumped = false;
             report(blocks, len);
             // Having answered whether both buffers complete before the
             // handler runs of their own accord, make sure they do.

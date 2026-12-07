@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Model of the double buffered transmit path.
 
-VERSION V03 2026-12-07
+VERSION V04 2026-12-07
 
 Mirrors usb-send-packet-count, usb-send-packet-bytes,
 usb-send-packet-buffer, usb-fill-next-send-packet,
@@ -304,6 +304,43 @@ def main():
     else:
         raise AssertionError(
             "a spurious event without the guard should have wedged")
+
+    # the start is two fills on a task with the completion handler filling
+    # too.  Unmasked, the first buffer can complete while the second fill
+    # is between reading its index and arming: the handler fills the same
+    # index itself, the hardware sends it and moves on, and the task then
+    # re-arms a buffer whose turn has passed.  The hardware waits for the
+    # other buffer, which is never armed.  Only blocks of three or more
+    # packets are exposed, the handler having nothing to fill on shorter
+    # ones, which matched the hardware: 64 byte frames echoed sustained,
+    # larger sizes wedged.  usb-start-double-buffered-send now masks
+    # interrupts across the start; the model's start() is atomic, so every
+    # check above covers the masked form, and this one replays the torn
+    # interleave by hand to show what the mask prevents.
+    hw = Hardware()
+    drv = Driver(hw)
+    source = body(300, 7)                       # five packets
+    drv.busy = True
+    drv.source = source
+    drv.total_bytes = len(source)
+    drv.packets_filled = 0
+    drv.packets_done = 0
+    drv.packets_total = drv.packet_count(len(source))
+    drv.fill_next()                             # task arms buffer 0
+    assert hw.send() == 0                       # a hot host takes it at once
+    index = drv.packets_filled                  # task reads index 1 and is
+    drv.completion()                            # preempted: ISR fills index 1
+    assert hw.send() == 1                       # which the host also takes
+    nbytes = drv.packet_bytes(index)            # task resumes its own fill
+    stale = drv.packet_buffer(index)
+    hw.arm(stale, stale & 1, source[index * MAX:index * MAX + nbytes])
+    assert not drv.completion(), "the wedged transfer claimed to finish"
+    assert drv.packets_done == 1 and drv.packets_total == 5
+    before = hw.naks
+    assert hw.send() is None, "the hardware should be waiting for buffer 0"
+    assert hw.naks == before + 1
+    assert not drv.completion(), "nothing can complete: wedged for good"
+    print("PASS torn start wedges the endpoint, which the mask prevents")
 
     print("\nAll transmit double buffer checks passed")
 

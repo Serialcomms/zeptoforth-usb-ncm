@@ -691,8 +691,21 @@ begin-module usb-core
     then
   ;
 
-  \ Start a transfer with both buffers loaded
+  \ Start a transfer with both buffers loaded.
+  \
+  \ Interrupts are masked across the two fills because this runs on a
+  \ task and the completion handler fills too.  The first buffer can be
+  \ taken while the second is still being filled here, and the handler
+  \ then fills the same index itself: the buffer is armed twice, the
+  \ hardware's turn has already moved past it, and with the buffer it is
+  \ waiting for never armed, nothing is sent again.  Blocks of one or two
+  \ packets are immune, the handler having nothing left to fill, which is
+  \ why 64 byte frames echoed sustained while larger blocks wedged.
+  \
+  \ Masking is only enough while the handler and the caller are on the
+  \ same core, as usb_class_ncm.fs documents for ncm-resume-rx.
   : usb-start-double-buffered-send { endpoint bytes source -- }
+    disable-int
     true endpoint endpoint-busy? !
     bytes endpoint total-bytes !
     source endpoint source-address !
@@ -701,6 +714,7 @@ begin-module usb-core
     bytes endpoint usb-send-packet-count endpoint packets-total !
     endpoint usb-fill-next-send-packet drop
     endpoint usb-fill-next-send-packet drop
+    enable-int
   ;
 
   \ Packets have gone.  Replace them, and report whether the transfer is

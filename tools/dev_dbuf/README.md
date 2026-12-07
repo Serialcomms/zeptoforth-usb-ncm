@@ -1,6 +1,6 @@
 # Double buffered USB loopback
 
-VERSION V01 2026-12-07
+VERSION V02 2026-12-07
 
 A bare metal RP2040/RP2350 USB device that echoes EP1 OUT to EP2 IN with
 both hardware buffers in use on each endpoint, derived from
@@ -72,6 +72,23 @@ Lengths can be given as arguments to look at one case:
 A length that is a whole number of packets is followed by an explicit zero
 length write, because there is no short packet to mark the end and libusb
 sends exactly what it is given.
+
+## Packet rate
+
+    python3 dev_dbuf_host.py --perf 1048576
+
+times each direction on its own: `--sink` writes a megabyte the device
+counts and discards, which is the OUT packet rate with nothing else on the
+bus, and `--source` reads a megabyte it generates, the same for IN.  The
+ordinary loopback run measures the two directions contending and is not a
+packet rate.
+
+What the numbers mean here: full speed bulk tops out near 1216 kB/s.  The
+C NCM stack on the same board measures 6 to 7 Mbit/s with iperf, 62 to 72
+percent of that.  The single buffered zeptoforth driver measured 0.21 ms a
+packet, which is about 300 kB/s.  Where this program lands, single against
+double buffered, says how much of the gap is bus discipline and how much
+is everything above it.
 
 ## What is different from dev_lowlevel
 

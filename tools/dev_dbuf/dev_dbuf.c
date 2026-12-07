@@ -481,6 +481,16 @@ static volatile bool block_ready;
 static volatile bool in_done;
 static volatile uint32_t tx_len;
 
+// Raw packet rate, one direction at a time.  A block beginning PERF
+// followed by R or W and a four byte little endian count switches modes:
+// R makes the device swallow that many bytes without copying or echoing
+// them, then answer DONE, which times the OUT direction alone; W makes it
+// send that many bytes of repeating pattern, which times IN alone.  The
+// loopback echo stays as it is for everything else, but measures the two
+// directions contending, not either one.
+static volatile uint32_t sink_remaining;
+static volatile bool sink_done;
+
 // How long to sit in the interrupt before looking at the status register.
 // Zero asks whether both buffers complete before the handler runs on their
 // own; nonzero makes sure they do, which is the same thing a slow handler
@@ -575,6 +585,18 @@ static uint drain_out(struct usb_endpoint_configuration *ep) {
     while (ep->held_buffer < 0 && buf_done(ep, ep->next_buffer)) {
         uint b = ep->next_buffer;
         uint16_t len = (uint16_t) (*buf_half(ep, b) & USB_BUF_CTRL_LEN_MASK);
+        if (sink_remaining) {
+            // counting, not keeping: this is the packet rate alone
+            sink_remaining = (len >= sink_remaining) ? 0
+                                                     : sink_remaining - len;
+            arm_out(ep, b);
+            ep->next_buffer ^= 1u;
+            taken++;
+            if (sink_remaining == 0) {
+                sink_done = true;
+            }
+            continue;
+        }
         if (block_len + len <= MAX_BLOCK) {
             if (len) {
                 memcpy(block + block_len, (void *) buf_data(ep, b), len);
@@ -635,7 +657,10 @@ static bool fill_in(struct usb_endpoint_configuration *ep) {
     if (i >= ep->packets_total) {
         return false;
     }
-    arm_in(ep, in_buffer(ep, i), block + i * EP_BUF_SIZE, in_len(i));
+    // An echoed block fits the buffer, so the offset is just i * 64; a
+    // sourced one repeats the buffer for as long as the count asks.
+    arm_in(ep, in_buffer(ep, i),
+           block + (i * EP_BUF_SIZE) % MAX_BLOCK, in_len(i));
     ep->packets_filled = i + 1;
     return true;
 }
@@ -892,9 +917,46 @@ int main(void) {
 
     uint32_t blocks = 0;
     while (1) {
+        if (sink_done) {
+            sink_done = false;
+            memcpy(block, "DONE", 4);
+            start_in(in, 4);
+            while (!in_done) {
+                tight_loop_contents();
+            }
+            in_done = false;
+            printf("sink finished: interrupts %lu\n",
+                   (unsigned long) irq_count);
+        }
         if (block_ready) {
             uint32_t len = block_len;
             block_ready = false;
+            if (len == 9 && memcmp(block, "PERF", 4) == 0) {
+                uint32_t count = (uint32_t) block[5]
+                               | ((uint32_t) block[6] << 8)
+                               | ((uint32_t) block[7] << 16)
+                               | ((uint32_t) block[8] << 24);
+                char mode = (char) block[4];
+                for (uint32_t i = 0; i < MAX_BLOCK; i++) {
+                    block[i] = (uint8_t) (i * 7 + 1);
+                }
+                if (mode == 'R') {
+                    printf("sinking %lu bytes\n", (unsigned long) count);
+                    sink_remaining = count;
+                    resume_out(out);
+                } else if (mode == 'W') {
+                    printf("sourcing %lu bytes\n", (unsigned long) count);
+                    start_in(in, count);
+                    while (!in_done) {
+                        tight_loop_contents();
+                    }
+                    in_done = false;
+                    resume_out(out);
+                } else {
+                    resume_out(out);
+                }
+                continue;
+            }
             start_in(in, len);
             while (!in_done) {
                 tight_loop_contents();

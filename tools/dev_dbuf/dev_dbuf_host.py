@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 
-# VERSION V01 2026-12-07
+# VERSION V02 2026-12-07
 #
 # Host side of the double buffered loopback.  Derived from
 # pico-examples/usb/device/dev_lowlevel/dev_lowlevel_loopback.py,
@@ -74,8 +74,57 @@ def one(outep, inep, n):
     return n
 
 
+def perf(outep, inep, mode, count):
+    """Time one direction on its own.
+
+    sink: write count bytes as fast as the device will take them; it
+    counts and discards, so this is the OUT packet rate with nothing else
+    on the bus.  source: read count bytes it generates, the same for IN.
+    """
+    import struct
+    import time
+    # whole packets only, so the device is never waiting on a delimiter
+    count = max(PACKET, count - count % PACKET)
+    outep.write(b"PERF" + mode.encode() + struct.pack("<I", count))
+    start = time.monotonic()
+    if mode == "R":
+        chunk = 16384
+        sent = 0
+        while sent < count:
+            n = min(chunk, count - sent)
+            outep.write(body_at(sent, n), timeout=10000)
+            sent += n
+        done = bytes(inep.read(4, timeout=10000))
+        elapsed = time.monotonic() - start
+        assert done == b"DONE", done
+    else:
+        got = 0
+        while got < count:
+            got += len(inep.read(min(16384, count - got), timeout=10000))
+        elapsed = time.monotonic() - start
+    rate = count / elapsed
+    print(f"{'OUT to device' if mode == 'R' else 'IN from device':14s}"
+          f" {count} bytes in {elapsed:.3f} s"
+          f" = {rate / 1000:.0f} kB/s, {rate * 8 / 1e6:.2f} Mbit/s"
+          f" ({rate / PACKET:.0f} packets/s,"
+          f" {1e6 / (rate / PACKET):.0f} us per packet)")
+
+
+def body_at(offset, n):
+    # whatever repeats cheaply; the device does not check it
+    return bytes(((offset + i) * 7 + 1) & 0xFF for i in range(n))
+
+
 def main():
     outep, inep = find_device()
+    if len(sys.argv) >= 2 and sys.argv[1] in ("--sink", "--source", "--perf"):
+        count = int(sys.argv[2]) if len(sys.argv) > 2 else 1 << 20
+        if sys.argv[1] in ("--sink", "--perf"):
+            perf(outep, inep, "R", count)
+        if sys.argv[1] in ("--source", "--perf"):
+            perf(outep, inep, "W", count)
+        print("read the device's UART for the interrupt counts")
+        return
     lengths = LENGTHS if len(sys.argv) < 2 else [int(a) for a in sys.argv[1:]]
     total = 0
     for n in lengths:

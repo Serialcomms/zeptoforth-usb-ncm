@@ -19,7 +19,7 @@
 \ SOFTWARE.
 
 \ FILE     extra/rp_common/net_tools/iperf_v02.fs
-\ VERSION  V02  2026-12-07
+\ VERSION  V03  2026-12-07
 \
 \ grep VERSION for the copy on disk, iperf-v02::iperf-version on the console
 \ for the copy loaded.
@@ -137,11 +137,23 @@ begin-module iperf-v02
 
     \ The header the server reads from the front of the stream.
     \
-    \ flags is zero, which keeps the server on its version 1 path: no
-    \ extended header to parse, and no reverse or bidirectional test to set
-    \ up.  mAmount is negative for a duration, in hundredths of a second,
-    \ and positive for a byte count; the device stops on its own clock, so
-    \ this only tells the server what to expect.
+    \ flags is zero, and has to be.  The server applies client settings
+    \ only when one of HEADER_VERSION1, HEADER_VERSION2 or HEADER_EXTEND is
+    \ set, and HEADER_VERSION1 without RUN_NOW asks it for a tradeoff test:
+    \ it would connect back to the device afterwards and the measurement
+    \ would not be one way.  Zero asks for nothing and leaves it a plain
+    \ one way test.
+    \
+    \ The server still warns that it could not set IP_TOS to a value taken
+    \ from this stream, which is a value out of the fill pattern below, so
+    \ it reads a few bytes past this header.  Harmless: both ends agree on
+    \ the byte count to within the rounding of what the server prints, and
+    \ the same header goes out on every run, so runs stay comparable.  Why
+    \ it reads them with no flag set is not established.
+    \
+    \ mAmount is negative for a duration, in hundredths of a second, and
+    \ positive for a byte count; the device stops on its own clock, so this
+    \ only tells the server what to expect.
     : build-header { seconds -- }
       0                 iperf-header 0 cells + be!
       1                 iperf-header 1 cells + be!
@@ -305,7 +317,7 @@ begin-module iperf-v02
 
   \ Which copy of this file is loaded
   : iperf-version ( -- )
-    ." iperf_v02 V02 2026-12-07" cr
+    ." iperf_v02 V03 2026-12-07" cr
   ;
 
   \ Send to an iperf server on the host for this many seconds.  Start

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Model of the double buffered transmit path.
 
-VERSION V01 2026-12-06
+VERSION V02 2026-12-07
 
 Mirrors usb-send-packet-count, usb-send-packet-bytes,
 usb-send-packet-buffer, usb-fill-next-send-packet,
@@ -61,7 +61,10 @@ class Hardware:
 class Driver:
     """The transmit path in usb_core.fs."""
 
-    def __init__(self, hardware):
+    def __init__(self, hardware, drain=True):
+        # drain=False is the first version of this code, kept to show what
+        # it does: one completion counted per interrupt
+        self.drain = drain
         self.hw = hardware
         self.total_bytes = 0
         self.source = b""
@@ -109,10 +112,27 @@ class Driver:
         self.fill_next()
         self.fill_next()
 
+    def buffer_done(self, buffer):
+        """endpoint-buffer-done?: the hardware has cleared AVAILABLE"""
+        return self.hw.buffer[buffer] is None
+
     def completion(self):
-        """usb-continue-double-buffered-send"""
-        self.packets_done += 1
-        self.fill_next()
+        """usb-continue-double-buffered-send
+
+        One call can stand for both buffers having been taken:
+        USB_BUFFER_STATUS carries one bit per endpoint, not one per
+        buffer, and the handler clears the bits it read before
+        dispatching. So everything finished is counted here, not one
+        packet per call.
+        """
+        while self.packets_done < self.packets_filled:
+            buffer = self.packet_buffer(self.packets_done)
+            if not self.buffer_done(buffer):
+                break
+            self.packets_done += 1
+            self.fill_next()
+            if not self.drain:
+                break
         if self.packets_done >= self.packets_total:
             self.packet_parity = (
                 self.packet_parity + self.packets_total) & 1
@@ -124,29 +144,29 @@ class Driver:
 def send_block(hw, drv, source, host_lag=0):
     """Put one block through, returning the packets it became.
 
-    host_lag: extra polls the host makes before the completion is
-    serviced, so the case where both buffers drain before software gets a
-    look in is exercised.
+    host_lag: how many further packets the host takes before the
+    interrupt is serviced. The handler is called once however many were
+    taken, which is the point: the status register cannot say how many.
     """
     first = len(hw.sent)
     drv.start(source)
-    pending = 0
     while True:
-        buffer = hw.send()
-        if buffer is None:
-            assert pending > 0, (
-                "the endpoint NAKed with a block in progress and nothing "
-                "waiting to be serviced"
-            )
-        else:
-            pending += 1
-        if pending and (buffer is None or pending > host_lag):
-            done = False
-            while pending and not done:
-                pending -= 1
-                done = drv.completion()
-            if done:
+        taken = 0
+        for _ in range(host_lag + 1):
+            if hw.send() is None:
                 break
+            taken += 1
+        # The interrupt fires because the hardware finished with a buffer.
+        # With nothing armed it finishes with nothing and raises nothing,
+        # so there is no later call to pick up a completion missed here:
+        # the endpoint stays busy and the transfer never ends.
+        assert taken > 0, (
+            "stalled: nothing is armed, so no further interrupt will "
+            f"arrive - {drv.packets_done} of {drv.packets_total} packets "
+            f"counted done, {drv.packets_filled} given to the hardware"
+        )
+        if drv.completion():
+            break
     assert hw.idle(), "a buffer was left armed after the block finished"
     return hw.sent[first:]
 
@@ -228,6 +248,22 @@ def main():
         assert got == expected, (
             f"packet count: {nbytes} bytes gave {got}, expected {expected}")
     print("PASS packet count including the terminating zero length packet")
+
+    # counting one completion per interrupt wedges the endpoint.  A 60 byte
+    # acknowledgement in a 90 byte block is two packets, both armed before
+    # the host takes either, so one interrupt covers both and the second is
+    # never counted: packets-done never reaches packets-total and the
+    # endpoint stays busy for good.
+    hw = Hardware()
+    drv = Driver(hw, drain=False)
+    try:
+        send_block(hw, drv, body(90, 3), host_lag=1)
+    except AssertionError as caught:
+        assert "stalled" in str(caught), caught
+        print("PASS one completion per interrupt stalls, as it did on hardware")
+    else:
+        raise AssertionError(
+            "counting one completion per interrupt should have stalled")
 
     print("\nAll transmit double buffer checks passed")
 

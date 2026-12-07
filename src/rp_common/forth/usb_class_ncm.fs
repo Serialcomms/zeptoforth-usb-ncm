@@ -802,7 +802,7 @@ begin-module usb-class-ncm
   : ncm-rx-buffer-waiting? ( -- buffer waiting? )
     ncm-rx-stalled-buffer @ -1 <> if 0 false exit then
     ncm-rx-next-buffer @
-    dup EP2-to-Pico endpoint-buffer-filled?
+    dup EP2-to-Pico endpoint-buffer-done?
   ;
 
   \ Take one filled buffer into the block being assembled, reporting

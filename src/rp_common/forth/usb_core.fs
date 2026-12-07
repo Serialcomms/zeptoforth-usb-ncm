@@ -575,8 +575,10 @@ begin-module usb-core
     endpoint endpoint-status-bit rshift 1 and
   ;
 
-  \ A buffer the hardware has filled no longer has AVAILABLE set
-  : endpoint-buffer-filled? { buffer endpoint -- filled? }
+  \ Has the hardware finished with this buffer?  It clears AVAILABLE when
+  \ it has: filled it, on an endpoint to the Pico, or sent it, on one to
+  \ the host.
+  : endpoint-buffer-done? { buffer endpoint -- done? }
     buffer endpoint endpoint-buffer-half uh@ USB_BUF_CTRL_AVAIL and 0=
   ;
 
@@ -697,12 +699,31 @@ begin-module usb-core
     endpoint usb-fill-next-send-packet drop
   ;
 
-  \ One packet has gone.  Replace it, and report whether that was the
-  \ last.  On the last, the parity the next transfer starts on is carried
+  \ Packets have gone.  Replace them, and report whether the transfer is
+  \ over.  On the last, the parity the next transfer starts on is carried
   \ forward, so the data toggle runs on unbroken.
+  \
+  \ However many: USB_BUFFER_STATUS carries one bit for an endpoint and
+  \ not one per buffer, and the handler clears the bits it read before it
+  \ dispatches anything, so one call here can stand for both buffers
+  \ having been taken.  Counting a single completion per call loses the
+  \ other, packets-done never reaches packets-total, and the endpoint
+  \ stays busy for good - nothing is transmitted again, and a receive
+  \ stalls with it, because acknowledgements go out this way.  A 90 byte
+  \ block carrying a 60 byte acknowledgement is two packets, so the first
+  \ one is enough to do it.
   : usb-continue-double-buffered-send { endpoint -- done? }
-    endpoint packets-done @ 1+ endpoint packets-done !
-    endpoint usb-fill-next-send-packet drop
+    begin
+      endpoint packets-done @ endpoint packets-filled @ < if
+        endpoint packets-done @ endpoint usb-send-packet-buffer
+        endpoint endpoint-buffer-done?
+      else
+        false
+      then
+    while
+      endpoint packets-done @ 1+ endpoint packets-done !
+      endpoint usb-fill-next-send-packet drop
+    repeat
     endpoint packets-done @ endpoint packets-total @ >= if
       endpoint packet-parity @ endpoint packets-total @ + 1 and
       endpoint packet-parity !

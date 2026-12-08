@@ -101,7 +101,12 @@ begin-module usb-ncm-files
     msc-blocks usb-class-msc::usb-msc-blocks!
   ;
 
-  usb-msc? [if] initializer init-msc-medium [then]
+  \ Unconditionally: msc-blocks is the store the served filesystem mounts
+  \ over as well as the medium mass storage presents, so it must exist
+  \ whatever classes a boot selects - and the selection is made at boot
+  \ (use-usb-msc?), so a build constant cannot gate it correctly anyway.
+  \ Handing it to an unregistered mass storage class just parks it there.
+  initializer init-msc-medium
 
   : init-fs-built-flag ( -- ) false fs-built? ! ;
   initializer init-fs-built-flag

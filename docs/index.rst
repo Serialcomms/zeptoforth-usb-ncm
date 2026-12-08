@@ -26,6 +26,7 @@ Zeptoforth Documentation
    words/pio_pool
    words/uart
    words/usb_device
+   words/usb_ncm
    words/adc
    words/spi
    words/i2c

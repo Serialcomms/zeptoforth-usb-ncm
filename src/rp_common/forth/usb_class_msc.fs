@@ -664,13 +664,16 @@ begin-module usb-class-msc
   \ configuration descriptor being built.
   : msc-config-descriptors { first-interface -- }
     \ Interface Descriptor MSC
-    4 :desc first-interface c, $00 c, $02 c, $08 c, $06 c, $50 c, $00 c, ;desc
+    4 begin-desc first-interface desc-c, $00 desc-c, $02 desc-c, $08 desc-c,
+      $06 desc-c, $50 desc-c, $00 desc-c, end-desc
     \ Endpoint Descriptor BULK-IN
-    5 :desc msc-data-ep-in c, $02 c, msc-data-packet-size c, $00 c,
-      $00 c, ;desc
+    5 begin-desc msc-data-ep-in desc-c, $02 desc-c,
+      msc-data-packet-size desc-c, $00 desc-c,
+      $00 desc-c, end-desc
     \ Endpoint Descriptor BULK-OUT
-    5 :desc msc-data-ep-out c, $02 c, msc-data-packet-size c, $00 c,
-      $00 c, ;desc
+    5 begin-desc msc-data-ep-out desc-c, $02 desc-c,
+      msc-data-packet-size desc-c, $00 desc-c,
+      $00 desc-c, end-desc
   ;
 
   \ ------------------------------------------------------------------

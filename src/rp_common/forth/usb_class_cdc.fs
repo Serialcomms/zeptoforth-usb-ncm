@@ -395,29 +395,35 @@ begin-module usb-class-cdc
   : cdc-config-descriptors { first-interface -- }
     first-interface 1+ { data-interface }
     \ Interface Association Descriptor (IAD)
-    11 :desc first-interface c, cdc-interface-count c,
-      $02 c, $02 c, $00 c, $00 c, ;desc
+    11 begin-desc first-interface desc-c, cdc-interface-count desc-c,
+      $02 desc-c, $02 desc-c, $00 desc-c, $00 desc-c, end-desc
     \ CDC Class Interface Descriptor (CCI)
-    4 :desc first-interface c, $00 c, $01 c, $02 c, $02 c, $00 c, $00 c, ;desc
+    4 begin-desc first-interface desc-c, $00 desc-c, $01 desc-c, $02 desc-c,
+      $02 desc-c, $00 desc-c, $00 desc-c, end-desc
     \ CDC Functional Descriptor - Header (CDC Class revision 1.20)
-    $24 :desc $00 c, $20 c, $01 c, ;desc
+    $24 begin-desc $00 desc-c, $20 desc-c, $01 desc-c, end-desc
     \ CDC Functional Descriptor - Abstract Control Management
-    $24 :desc $02 c, $06 c, ;desc
+    $24 begin-desc $02 desc-c, $06 desc-c, end-desc
     \ CDC Functional Descriptor - Union
-    $24 :desc $06 c, first-interface c, data-interface c, ;desc
+    $24 begin-desc $06 desc-c, first-interface desc-c,
+      data-interface desc-c, end-desc
     \ CDC Functional Descriptor - Call Management
-    $24 :desc $01 c, $01 c, data-interface c, ;desc
+    $24 begin-desc $01 desc-c, $01 desc-c, data-interface desc-c, end-desc
     \ Endpoint Descriptor: notification In
-    5 :desc cdc-notify-ep-in c, $03 c, cdc-notify-packet-size c, $00 c,
-      $FF c, ;desc
+    5 begin-desc cdc-notify-ep-in desc-c, $03 desc-c,
+      cdc-notify-packet-size desc-c, $00 desc-c,
+      $FF desc-c, end-desc
     \ CDC Data Class Interface Descriptor: CDC Data
-    4 :desc data-interface c, $00 c, $02 c, $0A c, $00 c, $00 c, $00 c, ;desc
+    4 begin-desc data-interface desc-c, $00 desc-c, $02 desc-c, $0A desc-c,
+      $00 desc-c, $00 desc-c, $00 desc-c, end-desc
     \ Endpoint Descriptor: data In - Bulk Transfer Type
-    5 :desc cdc-data-ep-in c, $02 c, cdc-data-packet-size c, $00 c,
-      $00 c, ;desc
+    5 begin-desc cdc-data-ep-in desc-c, $02 desc-c,
+      cdc-data-packet-size desc-c, $00 desc-c,
+      $00 desc-c, end-desc
     \ Endpoint Descriptor: data Out - Bulk Transfer Type
-    5 :desc cdc-data-ep-out c, $02 c, cdc-data-packet-size c, $00 c,
-      $00 c, ;desc
+    5 begin-desc cdc-data-ep-out desc-c, $02 desc-c,
+      cdc-data-packet-size desc-c, $00 desc-c,
+      $00 desc-c, end-desc
   ;
 
   \ ------------------------------------------------------------------

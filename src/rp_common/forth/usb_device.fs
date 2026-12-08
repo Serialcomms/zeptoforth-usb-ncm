@@ -23,22 +23,33 @@
 
 \ The composite USB device this build presents.
 \
-\ This is the only file that knows which classes are present.  A setup file
-\ selects them by defining any of usb-cdc?, usb-msc? and usb-ncm? before
-\ including this file; whatever it leaves undefined takes the default
-\ below, which is the console and mass storage, as the builds have always
-\ been. For example, for a network interface and nothing else:
+\ This is the only file that knows which classes are present, and the
+\ selection is made twice over.  A setup file sets the build's defaults by
+\ defining any of usb-cdc?, usb-msc? and usb-ncm? before including this
+\ file; whatever it leaves undefined takes the default below, which is the
+\ console and mass storage, as the builds have always been.  Then at every
+\ boot the dictionary is searched for constants of the same names, so the
+\ selection can be changed without rebuilding:
 \
-\   false constant usb-console?
-\   false constant usb-cdc?
-\   false constant usb-msc?
-\   true  constant usb-ncm?
+\   compile-to-flash
+\   true constant usb-ncm?
 \
-\ Interface numbers are allocated here, in order, to the classes that are
-\ present, so leaving one out renumbers those after it rather than leaving
-\ a gap. The configuration descriptor is assembled from each present
-\ class's own descriptor fragment. Endpoint numbers are chosen by the class
-\ files themselves, and a class that is not registered claims none.
+\ and a reboot - usb-detach-reboot (usb_core.fs) leaves the bus tidily,
+\ giving a hub time to see the device go and the host a clean
+\ re-enumeration - brings the device up with NCM.  A name not found takes
+\ the build's default, so a kernel with nothing compiled after it
+\ enumerates as built; recompiling a constant shadows the old one, so the
+\ latest compiled value wins.  Two guards apply at boot: a build whose
+\ console is USB keeps CDC whatever the flags say, because losing it
+\ would take the console too, and a selection with nothing in it falls
+\ back to the build's defaults.
+\
+\ Interface numbers are allocated at boot, in order, to the classes that
+\ are present, so leaving one out renumbers those after it rather than
+\ leaving a gap, and the configuration descriptor is written at boot from
+\ each enabled class's own descriptor fragment. Endpoint numbers are
+\ chosen by the class files themselves, and a class that is not registered
+\ claims none.
 \
 \ Every class file is loaded whichever classes are selected, because
 \ #include is resolved by the loader rather than by Forth and so cannot be
@@ -83,9 +94,9 @@ begin-module usb-device
   \ Interface numbering
   \ ------------------------------------------------------------------
 
-  \ Each class takes its interfaces after the one before it, and a class
-  \ that is absent takes none, so its first-interface constant lands on the
-  \ next class's and goes unused.  CDC takes two, MSC one, NCM two.
+  \ Each class takes its interfaces after the one before it, numbered at
+  \ boot in build-and-register-usb-classes below, and a class that is
+  \ absent takes none.  CDC takes two, MSC one, NCM two.
   \
   \ Endpoint numbers are not allocated here.  Each class fixes its own in
   \ its own file, so they do not move when a class is left out:
@@ -100,13 +111,35 @@ begin-module usb-device
   \ 2 and 5 were spare for a second CDC that was never used.  max-usb-
   \ endpoints is 16, so anything added later takes 6 upwards.  The table in
   \ BRINGING_UP_USB_NCM.md carries the packet sizes as well.
-  0 constant cdc-first-interface
-  cdc-first-interface usb-cdc? [if] cdc-interface-count [else] 0 [then] +
-    constant msc-first-interface
-  msc-first-interface usb-msc? [if] msc-interface-count [else] 0 [then] +
-    constant ncm-first-interface
-  ncm-first-interface usb-ncm? [if] ncm-interface-count [else] 0 [then] +
-    constant usb-interface-count
+  \ ------------------------------------------------------------------
+  \ Boot-time class selection
+  \ ------------------------------------------------------------------
+
+  \ Which classes this boot offers, read from the dictionary by init-usb
+  variable usb-cdc-enabled?
+  variable usb-msc-enabled?
+  variable usb-ncm-enabled?
+
+  \ The value of a flag constant found in the dictionary, or the default
+  \ where none is.  Searched at boot, so a constant compiled to flash
+  \ after the USB stack is what the next boot sees.
+  : find-flag ( addr bytes default -- flag )
+    { default }
+    find ?dup if >xt execute else default then
+  ;
+
+  \ Read the class flags, with the two guards the header describes: a USB
+  \ console keeps CDC, and an empty selection becomes the build's own.
+  : read-usb-class-flags ( -- )
+    s" usb-cdc?" usb-cdc? find-flag usb-console? or usb-cdc-enabled? !
+    s" usb-msc?" usb-msc? find-flag usb-msc-enabled? !
+    s" usb-ncm?" usb-ncm? find-flag usb-ncm-enabled? !
+    usb-cdc-enabled? @ usb-msc-enabled? @ or usb-ncm-enabled? @ or not if
+      usb-cdc? usb-cdc-enabled? !
+      usb-msc? usb-msc-enabled? !
+      usb-ncm? usb-ncm-enabled? !
+    then
+  ;
 
   \ ------------------------------------------------------------------
   \ String descriptors
@@ -129,9 +162,9 @@ begin-module usb-device
       1 of ['] usb-string-1 to xt endof
       2 of ['] usb-string-2 to xt endof
       3 of ['] usb-string-3 to xt endof
-      [ usb-ncm? ] [if]
-        ncm-mac-string-index of ['] ncm-mac-string to xt endof
-      [then]
+      ncm-mac-string-index of
+        usb-ncm-enabled? @ if ['] ncm-mac-string to xt then
+      endof
     endcase
     xt
   ;
@@ -172,34 +205,54 @@ begin-module usb-device
   \ Configuration descriptor
   \ ------------------------------------------------------------------
 
-  \ The configuration descriptor header, followed by each present class's
-  \ own interface and endpoint descriptors in interface number order.
-  create config-data
-  \ Configuration Descriptor: wTotalLength is patched in below
-  USB_DT_CONFIG :desc 2 allot usb-interface-count c, $01 c, $00 c,
-    $80 c, $FA c, ;desc
-  usb-cdc? [if] cdc-first-interface cdc-config-descriptors [then]
-  usb-msc? [if] msc-first-interface msc-config-descriptors [then]
-  usb-ncm? [if] ncm-first-interface ncm-mac-string-index
-    ncm-config-descriptors [then]
-
-  here config-data - cell align, constant config-data-size
-  config-data-size config-data 2 + hcurrent!
+  \ The configuration descriptor is written at boot into usb-config-buffer
+  \ (usb_core.fs): the header, then each enabled class's own interface and
+  \ endpoint descriptors in interface number order, then the totals
+  \ patched into the header.  Each class is registered as its descriptors
+  \ are written, so the interface numbers in the descriptors and in the
+  \ registry cannot disagree.
+  : build-and-register-usb-classes ( -- config-addr config-bytes )
+    desc-here @ { config-start }
+    0 { interfaces }
+    USB_DT_CONFIG begin-desc
+      0 desc-c, 0 desc-c,                 \ wTotalLength, patched below
+      0 desc-c,                           \ bNumInterfaces, patched below
+      $01 desc-c, $00 desc-c, $80 desc-c, $FA desc-c,
+    end-desc
+    usb-cdc-enabled? @ if
+      interfaces register-cdc-class
+      interfaces cdc-config-descriptors
+      cdc-interface-count +to interfaces
+    then
+    usb-msc-enabled? @ if
+      interfaces register-msc-class
+      interfaces msc-config-descriptors
+      msc-interface-count +to interfaces
+    then
+    usb-ncm-enabled? @ if
+      interfaces register-ncm-class
+      interfaces ncm-mac-string-index ncm-config-descriptors
+      ncm-interface-count +to interfaces
+    then
+    desc-here @ config-start - { config-bytes }
+    config-bytes config-start 2 + c!
+    config-bytes 8 rshift config-start 3 + c!
+    interfaces config-start 4 + c!
+    config-start config-bytes
+  ;
 
   \ ------------------------------------------------------------------
   \ Bring-up
   \ ------------------------------------------------------------------
 
-  \ Register this device's class drivers and descriptors, then start USB.
-  \ The selection constants are bracketed so that they are executed while
-  \ this is being compiled: inside a definition a constant is compiled
-  \ rather than run, and [if] takes its flag as it is compiled.
+  \ Read the class selection from the dictionary, register what it names,
+  \ write the matching configuration descriptor, then start USB.
   : init-usb ( -- )
     init-usb-class-registry
-    [ usb-cdc? ] [if] cdc-first-interface register-cdc-class [then]
-    [ usb-msc? ] [if] msc-first-interface register-msc-class [then]
-    [ usb-ncm? ] [if] ncm-first-interface register-ncm-class [then]
-    device-data config-data config-data-size
+    read-usb-class-flags
+    init-usb-descriptors
+    build-and-register-usb-classes { config-addr config-bytes }
+    device-data config-addr config-bytes
     ['] device-string-xt@ usb-descriptors!
     init-usb-core
   ;

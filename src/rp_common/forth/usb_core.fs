@@ -55,6 +55,36 @@ begin-module usb-core
   \ Ditto but then align things
   : ;desc4 ( desc-start -- ) ;desc cell align, ;
 
+  \ The words above compile a descriptor when the kernel is built, for
+  \ data that never changes.  The configuration descriptor is instead
+  \ written into this buffer at every boot, because which classes the
+  \ device offers is read from the dictionary at boot (usb_device.fs).
+  \ The budget with every class present is 9 for the header, 66 for CDC,
+  \ 23 for MSC and 79 for NCM: 177 of the 256.
+  256 constant usb-config-buffer-size
+  usb-config-buffer-size buffer: usb-config-buffer
+
+  \ Where the next descriptor byte goes
+  variable desc-here
+
+  : init-usb-descriptors ( -- ) usb-config-buffer desc-here ! ;
+
+  \ Write one descriptor byte
+  : desc-c, ( b -- ) desc-here @ c! 1 desc-here +! ;
+
+  \ Start a descriptor in the buffer: a placeholder for the length, then
+  \ the descriptor type
+  : begin-desc { desc-id -- desc-start }
+    desc-here @
+    0 desc-c,
+    desc-id desc-c,
+  ;
+
+  \ End a descriptor in the buffer, filling the length in
+  : end-desc ( desc-start -- )
+    desc-here @ over - swap c!
+  ;
+
   \ ------------------------------------------------------------------
   \ Unaligned access and byte order helpers
   \ ------------------------------------------------------------------

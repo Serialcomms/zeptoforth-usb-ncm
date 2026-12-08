@@ -1214,43 +1214,51 @@ begin-module usb-class-ncm
   : ncm-config-descriptors { first-interface mac-string-index -- }
     first-interface 1+ { data-interface }
     \ Interface Association Descriptor (IAD)
-    11 :desc first-interface c, ncm-interface-count c,
-      $02 c, $0D c, $00 c, $00 c, ;desc
+    11 begin-desc first-interface desc-c, ncm-interface-count desc-c,
+      $02 desc-c, $0D desc-c, $00 desc-c, $00 desc-c, end-desc
     \ NCM Communication Class Interface Descriptor
-    4 :desc first-interface c, $00 c, $01 c, $02 c, $0D c, $00 c,
-      $00 c, ;desc
+    4 begin-desc first-interface desc-c, $00 desc-c, $01 desc-c, $02 desc-c,
+      $0D desc-c, $00 desc-c,
+      $00 desc-c, end-desc
     \ CDC Functional Descriptor - Header (CDC Class revision 1.20)
-    $24 :desc $00 c, $20 c, $01 c, ;desc
+    $24 begin-desc $00 desc-c, $20 desc-c, $01 desc-c, end-desc
     \ CDC Functional Descriptor - Union
-    $24 :desc $06 c, first-interface c, data-interface c, ;desc
+    $24 begin-desc $06 desc-c, first-interface desc-c,
+      data-interface desc-c, end-desc
     \ CDC Functional Descriptor - Ethernet Networking
-    $24 :desc $0F c,
-      mac-string-index c,                       \ iMACAddress
-      $00 c, $00 c, $00 c, $00 c,               \ bmEthernetStatistics
-      ncm-max-segment-size $FF and c,           \ wMaxSegmentSize, low
-      ncm-max-segment-size 8 rshift $FF and c,  \ wMaxSegmentSize, high
-      $00 c, $00 c,                             \ wNumberMCFilters
-      $00 c,                                    \ bNumberPowerFilters
-      ;desc
+    $24 begin-desc $0F desc-c,
+      mac-string-index desc-c,                       \ iMACAddress
+      $00 desc-c, $00 desc-c, $00 desc-c, $00 desc-c,
+                    \ bmEthernetStatistics
+      ncm-max-segment-size $FF and desc-c,           \ wMaxSegmentSize, low
+      ncm-max-segment-size 8 rshift $FF and desc-c,  \ wMaxSegmentSize, high
+      $00 desc-c, $00 desc-c,                             \ wNumberMCFilters
+      $00 desc-c,                                    \ bNumberPowerFilters
+      end-desc
     \ CDC Functional Descriptor - NCM (version 1.00, no optional
     \ capabilities beyond the mandatory requests)
-    $24 :desc $1A c, $00 c, $01 c, $00 c, ;desc
+    $24 begin-desc $1A desc-c, $00 desc-c, $01 desc-c, $00 desc-c, end-desc
     \ Endpoint Descriptor: notification In
-    5 :desc ncm-notify-ep-in c, $03 c, ncm-notify-packet-size c, $00 c,
-      ncm-notify-interval c, ;desc
+    5 begin-desc ncm-notify-ep-in desc-c, $03 desc-c,
+      ncm-notify-packet-size desc-c, $00 desc-c,
+      ncm-notify-interval desc-c, end-desc
     \ NCM Data Class Interface Descriptor, alternate setting 0: idle,
     \ carrying no endpoints
-    4 :desc data-interface c, ncm-data-alt-idle c, $00 c, $0A c, $00 c,
-      $01 c, $00 c, ;desc
+    4 begin-desc data-interface desc-c, ncm-data-alt-idle desc-c,
+      $00 desc-c, $0A desc-c, $00 desc-c,
+      $01 desc-c, $00 desc-c, end-desc
     \ NCM Data Class Interface Descriptor, alternate setting 1: active
-    4 :desc data-interface c, ncm-data-alt-active c, $02 c, $0A c, $00 c,
-      $01 c, $00 c, ;desc
+    4 begin-desc data-interface desc-c, ncm-data-alt-active desc-c,
+      $02 desc-c, $0A desc-c, $00 desc-c,
+      $01 desc-c, $00 desc-c, end-desc
     \ Endpoint Descriptor: data Out - Bulk Transfer Type
-    5 :desc ncm-data-ep-out c, $02 c, ncm-data-packet-size c, $00 c,
-      $00 c, ;desc
+    5 begin-desc ncm-data-ep-out desc-c, $02 desc-c,
+      ncm-data-packet-size desc-c, $00 desc-c,
+      $00 desc-c, end-desc
     \ Endpoint Descriptor: data In - Bulk Transfer Type
-    5 :desc ncm-data-ep-in c, $02 c, ncm-data-packet-size c, $00 c,
-      $00 c, ;desc
+    5 begin-desc ncm-data-ep-in desc-c, $02 desc-c,
+      ncm-data-packet-size desc-c, $00 desc-c,
+      $00 desc-c, end-desc
   ;
 
   \ ------------------------------------------------------------------

@@ -33,8 +33,11 @@
 \
 \   compile-to-flash
 \   true constant usb-ncm?
+\   commit-flash
 \
-\ and a reboot - usb-detach-reboot (usb_core.fs) leaves the bus tidily,
+\ (commit-flash matters: flash writes are buffered, and a reboot before
+\ the flush loses the definition, leaving the build's own constant the
+\ newest in the dictionary) and a reboot - usb-detach-reboot (usb_core.fs) leaves the bus tidily,
 \ giving a hub time to see the device go and the host a clean
 \ re-enumeration - brings the device up with NCM.  A name not found takes
 \ the build's default, so a kernel with nothing compiled after it

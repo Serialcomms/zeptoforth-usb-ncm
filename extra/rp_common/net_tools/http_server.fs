@@ -113,7 +113,12 @@ begin-module net-http
     \ tasks it is 12 KiB.  Raising it further buys less each time, the
     \ round trips falling as the reciprocal, and the gain stops once the
     \ host's window rather than the waiting is what limits the sender.
-    4096 constant out-buffer-size
+    \
+    \ Held at 2048 to fund larger task stacks below: serving a directory
+    \ tree with long-filename entries overflowed the original 512-byte
+    \ data stack, trampling the neighbouring task structure and taking
+    \ the scheduler down in save-task-state.
+    2048 constant out-buffer-size
 
     \ Close delay in ticks
     50000 constant close-delay
@@ -128,10 +133,12 @@ begin-module net-http
     1024 constant http-task-dict-size
 
     \ HTTP task stack size
-    512 constant http-task-stack-size
+    \ Sized for fat32 directory walks over long-filename entries; 512
+    \ was not enough for a 70-entry directory listing.
+    1024 constant http-task-stack-size
 
     \ HTTP task rstack size
-    1024 constant http-task-rstack-size
+    2048 constant http-task-rstack-size
 
   end-module> import
     

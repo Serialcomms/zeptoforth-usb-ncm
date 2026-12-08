@@ -686,7 +686,10 @@ begin-module usb-class-msc
   \ wrapper would be taken for the data that stage was waiting on.
   : reset-msc-transport ( -- )
     0 CBW-phase !
-    0 response-cmd !
+    \ -1 is the no-response-pending sentinel; 0 is a command code, and a
+    \ completion straggling in after a reset would answer it with a stale
+    \ status wrapper just as the host is resynchronising
+    -1 response-cmd !
     false SCSI-unsupported? !
     false CBW-stalled? !
     0 LBA-CURRENT !
@@ -721,6 +724,7 @@ begin-module usb-class-msc
     0 LUNS !
     s" USBS" CSW CSW-dCSWSignature swap move
     0 prevent-removal !
+    false medium-changed? !
     reset-msc-transport
     EP4-task-init
   ;

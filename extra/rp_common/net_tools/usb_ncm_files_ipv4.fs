@@ -53,7 +53,7 @@ begin-module usb-ncm-files
   blk import
   net-http import
   net-http-files import
-  simple-blocks-fat32 import
+  fat32 import
   usb-ncm-net import
 
   begin-module usb-ncm-files-internal
@@ -67,8 +67,14 @@ begin-module usb-ncm-files
     \ The URI prefix it is served under
     : site-uri ( -- D: uri ) s" /" ;
 
-    \ The filesystem, built over the flash block store
-    <simple-blocks-fat32-fs> class-size buffer: the-fs
+    \ The filesystem, mounted over the same block device mass storage
+    \ presents (msc-blocks below), deliberately: a <blocks> object is a
+    \ write-back cache with a lock, and two of them over one flash are
+    \ two caches that cannot see each other's dirty sectors and two locks
+    \ that serialise nothing.  One shared device means the host's writes
+    \ land in the cache this reads, and the mass storage task and the
+    \ server tasks take turns on the same lock.
+    <fat32-fs> class-size buffer: the-fs
 
     \ Whether it has been built.  This is RAM, which a warm reboot leaves
     \ alone, so it is cleared at load and on every reboot after that.
@@ -129,7 +135,12 @@ begin-module usb-ncm-files
   \ FAT32 partition in slot 0, so it raises if the drive is unformatted.
   : init-fs ( -- )
     fs-built? @ triggers x-usb-ncm-fs-already-built
-    <simple-blocks-fat32-fs> the-fs init-object
+    msc-blocks <mbr> [:
+      <partition> [: { mbr partition }
+        partition 0 mbr partition@
+        partition msc-blocks <fat32-fs> the-fs init-object
+      ;] with-object
+    ;] with-object
     true fs-built? !
   ;
 

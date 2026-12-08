@@ -342,3 +342,20 @@ three packets a block: a spurious completion event after a transfer
 re-rotated the parity (odd packet counts wedge), and the unmasked start
 raced the completion handler's fill (torn second fill re-arms a passed
 buffer). Both wedged with transmit never ready.
+
+## iperf on the fixed kernel: the ladder closes
+
+Same board and host, kernel with the idle guard and masked start (both
+frame-path wedges fixed), UART console, iperf over zeptoIP:
+
+- device to host: 2.35 MB in 10.0 s = 1.97 Mbit/s (246 kB/s)
+- host to device: 2.75 MB in 10.5 s = 2.19 Mbit/s (273 kB/s)
+
+Within run variance of the single-buffered era (271/281 kB/s). The same
+kernel's frame layer moves 3.96 Mbit/s each way simultaneously
+(495 kB/s, table above), so the USB stack is no longer any part of the
+iperf limit: zeptoIP uses about a quarter of the frame-layer capacity
+under it. The levers are UPSTREAM_NOTES.md items 8 (polled queue
+handoffs), 9 (endpoint lock held across build, checksum and queue wait),
+10 (per-frame refresh walks), 11 (150 ms go-back-N, no fast retransmit)
+and 12 (reopened window never announced).

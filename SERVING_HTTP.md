@@ -192,8 +192,29 @@ re-polling, no `partprobe`, and the drive appears as promptly as a memory
 stick. Only a setup serving mass storage without this file loaded needs
 to do the hand-over itself; `usb::set-usb-blocks` is the word for it.
 
-**7. Format and populate from the host.** `lsblk` to find it, an MBR with a
-FAT32 partition in slot 0, copy the tree in, then eject.
+**7. Format and populate from the host.** `lsblk` to find it, then force
+FAT32 — at these volume sizes every Linux tool picks FAT16 by default,
+which `fat32.fs` answers with `FAT32 version not supported`:
+
+```
+sudo parted /dev/sdX --script mklabel msdos mkpart primary fat32 1MiB 100%
+sudo mkfs.vfat -F 32 /dev/sdX1
+```
+
+`mkfs` warns `Not enough clusters for a 32 bit FAT!`; expected at this
+size, and the sub-spec FAT32 it builds is fine for both ends. Mount, copy
+the tree in, `sync`, eject — and then leave the board alone for ten
+seconds. The host's eject flushes its own cache to the device, and the
+board flushes its block cache to flash on the eject's SYNCHRONIZE CACHE
+and again on a timer; a reboot that races those can lose part of the
+write-back. The telltale of a partial loss is a file that lists but whose
+content is wrong: the board serves stale bytes from the old cluster
+contents (`fat32.fs` reads a small file's first cluster straight from the
+directory entry), while the host refuses the same file with
+`FAT-fs: invalid cluster chain` in `dmesg`. To prove the data is in flash
+before trusting it: reboot the board, remount the drive, and read a file
+back — a good read through fresh caches on both sides settles it. Then
+eject again and serve.
 
 **8. Serve it:**
 

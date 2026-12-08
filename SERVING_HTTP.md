@@ -313,7 +313,10 @@ the drive on the host before serving; that sends SYNCHRONIZE CACHE, which
 cannot forget, `true usb-class-msc::msc-write-protect!` before serving
 makes the medium read-only at the device, with writes refused and the
 mode sense saying so; release it, let the host edit, and rebuild the
-filesystem view before serving again.
+filesystem view before serving again. Protect only after the eject has
+finished: a drive still mounted when protection lands has housekeeping
+writes of its own in flight (Linux keeps a dirty flag in the FAT), and
+they fail noisily as Data Protect errors in the host's log.
 
 `init-fs` reads the MBR and the FAT32 partition in slot 0, so it raises on
 an unformatted drive rather than reporting anything friendlier.

@@ -90,6 +90,42 @@ How long to stay detached before anything else happens, in
 milliseconds; 333 at boot. The host needs only milliseconds to see a
 disconnect; the generosity is for hubs that are slow to notice.
 
+### `usb-class-msc`
+
+These words are in `usb-class-msc`.
+
+##### `msc-write-protect!`
+( protected? -- )
+
+Write protect the medium, or release it. Enforced on the device — a
+write while protected is refused with write-protected sense — and
+reported in the mode sense data, so a well behaved host mounts the drive
+read-only. Raises a unit attention, so the host revalidates and sees the
+change; expect its mount to go stale until remounted, as with a real
+card's write tab. It takes effect at the next command, so a write
+already in its data phase completes. When to protect is the
+application's affair: anything reading the medium from the board's side,
+a file server included, is only coherent while the host cannot write
+under it, so protect while serving and release to let the host edit —
+and rebuild any filesystem view afterwards, since the host will have
+changed the medium.
+
+##### `msc-faults`
+( -- addr )
+
+Commands that failed with an exception from the block device; the
+command in hand is answered with medium-error sense rather than the
+exception killing the transport. `msc-last-fault` holds the last
+exception, and `msc-last-fault @ ?execute` replays it so it prints its
+own message.
+
+##### `msc-syncs`
+( -- addr )
+
+SYNCHRONIZE CACHE commands received, each of which flushed the block
+cache: whether a host's eject flushes to flash, or only the settle timer
+stands between a reboot and losing the write-back, read from the bench.
+
 ### `usb-class-ncm`
 
 These words are in `usb-class-ncm`.

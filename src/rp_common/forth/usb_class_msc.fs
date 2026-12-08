@@ -106,6 +106,14 @@ begin-module usb-class-msc
   \ question this answers from the bench
   variable msc-syncs
 
+  \ Whether the medium is write protected.  Set with msc-write-protect!,
+  \ which also raises a unit attention so the host revalidates and sees
+  \ the change.  Enforced on WRITE 10, which is refused with
+  \ write-protected sense, and reported in the mode sense data, so a well
+  \ behaved host mounts read-only and never writes at all.  Takes effect
+  \ at the next command: a write already in its data phase completes.
+  variable msc-write-protected?
+
   \ Whether the transport has stalled on an invalid command block wrapper.
   \ This latches: the bulk-only transport requires both bulk endpoints to
   \ stay stalled until the host asks for a reset, because an invalid
@@ -248,6 +256,18 @@ begin-module usb-class-msc
   $0a c,        \ 10 additional bytes
   0 c, 0 c, 0 c, 0 c,
   $21 c, $00 c,       \ logical block address out of range
+  0 c,
+  0 c, 0 c, 0 c,
+  \ 18 bytes total
+
+  create SCSI-request-sense-data-write-protected
+  $70 c,        \ error
+  $00 c,
+  $07 c,        \ data protect
+  0 c, 0 c, 0 c, 0 c,
+  $0a c,        \ 10 additional bytes
+  0 c, 0 c, 0 c, 0 c,
+  $27 c, $00 c,       \ write protected
   0 c,
   0 c, 0 c, 0 c,
   \ 18 bytes total
@@ -466,6 +486,9 @@ begin-module usb-class-msc
       SCSI_CMD_MODE_SENSE of                  \ mode sense
         SCSI-mode-sense-response-data EP4-to-Host dpram-address @
         SCSI-mode-sense-response-size move
+        msc-write-protected? @ if
+          $80 EP4-to-Host dpram-address @ 2 + c!
+        then
         SCSI_CMD_MODE_SENSE response-cmd !
         EP4-to-Host SCSI-mode-sense-response-size usb-send-data-packet
       endof
@@ -483,7 +506,7 @@ begin-module usb-class-msc
 
       SCSI_CMD_WRITE_10 of                  \ write(10)
         SCSI_CMD_WRITE_10 response-cmd !
-        blks if
+        blks 0<> msc-write-protected? @ 0= and if
           CBW-COPY CBW-dCBWCB  2 + u@ reverse-byte-order
           CBW-COPY CBW-dCBWCB  7 + dup c@ swap 1+ c@ swap 8 lshift or
           ( lba num -- )
@@ -498,7 +521,12 @@ begin-module usb-class-msc
             SCSI-request-sense-data-lba-range SCSI-check-condition-response
           then
         else
-          SCSI-response
+          msc-write-protected? @ if
+            SCSI-request-sense-data-write-protected
+            SCSI-check-condition-response
+          else
+            SCSI-response
+          then
         then
       endof
 
@@ -814,6 +842,17 @@ begin-module usb-class-msc
   ;
 
   \ Called once at USB initialisation
+  \ Write protect the medium, or release it.  Raises a unit attention so
+  \ the host revalidates and sees the change; expect its mount to go
+  \ stale until remounted, as with a real card's tab.  When to protect
+  \ is the application's affair: anything reading the medium from this
+  \ side, a file server included, is only coherent while the host cannot
+  \ write under it.
+  : msc-write-protect! ( protected? -- )
+    msc-write-protected? !
+    true medium-changed? !
+  ;
+
   : init-msc ( -- )
     0 LUNS !
     s" USBS" CSW CSW-dCSWSignature swap move
@@ -822,6 +861,7 @@ begin-module usb-class-msc
     0 msc-faults !
     0 msc-last-fault !
     0 msc-syncs !
+    false msc-write-protected? !
     reset-msc-transport
     EP4-task-init
   ;

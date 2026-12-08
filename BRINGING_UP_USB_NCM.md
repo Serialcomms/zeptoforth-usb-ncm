@@ -2,22 +2,46 @@
 
 The USB CDC-NCM function carries Ethernet frames over the board's own USB
 port. It is part of the USB stack in the image rather than a module loaded
-on top, so changing it means rebuilding the Forth layer on the board. This
-is the sequence for doing that from a clean board, with what to check at
-each stage.
+on top, so changing its code means rebuilding the Forth layer on the
+board; changing which classes the device offers does not, as the next
+section describes. This is the sequence for a rebuild from a clean board,
+with what to check at each stage.
 
 For the network side once the link is up, see the USB NCM section of
 `BUILDING_AND_USING_ZEPTOIP.md`.
 
 ## Selecting USB classes
 
-`usb_device.fs` is the only file that knows which classes a build presents.
-A setup file selects them by defining any of `usb-cdc?`, `usb-msc?` and
-`usb-ncm?` before including it; whatever is left undefined takes the
-default, which is the console and mass storage. Interface numbers are
-allocated in order to the classes present, so leaving one out renumbers
-those after it rather than leaving a gap, and the configuration descriptor
-is assembled from the fragments of the classes present.
+`usb_device.fs` is the only file that knows which classes a build presents,
+and the selection is made twice over. A setup file sets the build's
+defaults by defining any of `usb-cdc?`, `usb-msc?` and `usb-ncm?` before
+including it; whatever is left undefined takes the default, which is the
+console and mass storage. Then at every boot the flash dictionary is
+searched for `use-usb-cdc?`, `use-usb-msc?` and `use-usb-ncm?`, so the
+selection can be changed from the console without rebuilding:
+
+```
+compile-to-flash
+false constant use-usb-ncm?
+commit-flash
+usb-core::usb-detach-reboot
+```
+
+`commit-flash` matters: flash writes are buffered, and a reboot before the
+flush loses the definition. A name not found takes the build's default;
+redefining one shadows it, so the latest compiled value wins, any number
+of times. Two guards apply: a build whose console is on USB keeps CDC
+whatever the flags say, and a selection with nothing in it falls back to
+the build's defaults. `usb-device::usb-classes` prints what a boot
+selected, and is the authoritative check — reading a flag constant at the
+console can show a stale value after reboots, for the mini-dictionary
+reason under "Things that are not what they look like" below. The whole
+story is in the header of `usb_device.fs` and in `docs/words/usb_device.md`.
+
+Interface numbers are allocated at boot, in order, to the classes the
+boot selected, so leaving one out renumbers those after it rather than
+leaving a gap, and the configuration descriptor is written at boot to
+match.
 
 Every class file is loaded whichever classes are selected, because
 `#include` is resolved by the loader rather than by Forth and so cannot be
@@ -41,18 +65,28 @@ largest class rather than in general.
 
 The setup files are:
 
-| Setup file | Console | Classes | Config descriptor |
+| Setup file | Console | Default classes | Config descriptor |
 | --- | --- | --- | --- |
+| `setup_full_usb_all.fs` | USB | console, mass storage, NCM | 183 bytes, 5 interfaces |
+| `setup_full_usb_ncm_msc.fs` | USB | console, mass storage, NCM | 183 bytes, 5 interfaces |
 | `setup_full_ncm_only.fs` | serial | NCM | 94 bytes, 2 interfaces |
 | `setup_full_usb_ncm.fs` | USB | console, NCM | 160 bytes, 4 interfaces |
 | `setup_full_usb.fs` | USB | console, mass storage | 98 bytes, 3 interfaces |
 | `setup_full_msc_only.fs` | serial | console, mass storage | 98 bytes, 3 interfaces |
 
-Start with `setup_full_ncm_only.fs`. One function, two interfaces and three
-endpoints is the least there is to go wrong with, the console stays on the
-line it was loaded over, and there is no empty drive for the host to poll.
-Add the USB console with `setup_full_usb_ncm.fs` once the link works, and
-mass storage after that by setting `usb-msc?` true as well.
+With the class mix decided at boot, the only choice that still needs a
+build is where the console lives, so two of these cover everything:
+`setup_full_usb_all.fs` for a USB console (it is
+`setup_full_usb_ncm_msc.fs` with a header documenting the flags) and
+`setup_full_ncm_only.fs` for a serial one. The others remain as defaults
+presets until the boot-time mechanism has been exercised on every
+platform.
+
+For first bring-up of the NCM code itself, still start with
+`setup_full_ncm_only.fs`. One function, two interfaces and three
+endpoints is the least there is to go wrong with, the console stays on
+the line it was loaded over and cannot be taken down by what is under
+test, and there is no empty drive for the host to poll.
 
 ### Endpoint allocation
 
@@ -74,7 +108,8 @@ the same number means the same thing in every build.
 NCM has them now. Anything added later takes 6 upwards.
 
 Interface numbers, unlike endpoints, *are* allocated in order to the
-classes present, so they do move. CDC takes two, MSC one, NCM two:
+classes the boot selected, so they do move. CDC takes two, MSC one, NCM
+two:
 
 | Classes | CDC | MSC | NCM | Total |
 | --- | --- | --- | --- | --- |
@@ -183,8 +218,12 @@ appears. The console output names the file being included when it throws:
 
 ```
 reboot
+usb-device::usb-classes
 usb-class-ncm::ncm-status
 ```
+
+`usb-classes` confirms the boot selected what was intended before anything
+else is read into the host's behaviour.
 
 On an NCM-only build the console stays on the serial line, so the prompt
 comes back where it was.
@@ -382,6 +421,25 @@ to the new one.
 
 ## Things that are not what they look like
 
+**A definition compiled to flash is not in flash until `commit-flash`.**
+Flash writes are buffered, and a reboot before the flush loses the
+definition without a word of complaint: the next boot resolves the name
+to whatever older definition exists, which for a class flag means the
+selection silently stays as it was. End every compile-to-flash session
+that a reboot will follow with `commit-flash`.
+
+**A word in the saved mini-dictionary image cannot be shadowed across a
+reboot.** On a full build, whose setup ends with
+`mini-dict::save-flash-mini-dict`, a flash-compiled redefinition of a
+word that existed at the save wins every lookup until the reboot and none
+after it — the console itself then shows the old value, so it looks like
+lost flash and is not. Words first defined after the save shadow
+correctly. `UPSTREAM_NOTES.md` item 17 has the mechanism and a
+reproduction. The class flags are immune twice over: their `use-` names
+are not in the image, and `init-usb` looks them up with `find-all-dict`,
+a linear walk the mini-dictionary never touches — but the same cannot be
+assumed for any other word a bring-up redefines.
+
 **RAM survives a warm reboot.** Anything in a flash-compiled `buffer:` or
 `variable` keeps its previous contents across `reboot`, so bring-up state
 has to be cleared explicitly rather than assumed zero. This has produced a
@@ -439,8 +497,14 @@ nothing listening.
 
 ## Recovery
 
-Hold BOOTSEL and flash the kernel UF2 again. Nothing survives that, so the
-board cannot be left in a state that needs anything else.
+While the console still answers, `usb-core::usb-orderly-detach` takes the
+device off the bus tidily and `usb-core::usb-detach-reboot` does the same
+and restarts, which clears most states a USB experiment can reach; a
+plain `reboot` runs the same class detach hooks on its way down.
+
+For everything else: hold BOOTSEL and flash the kernel UF2 again. Nothing
+survives that, so the board cannot be left in a state that needs anything
+else.
 
 ## Saving the result
 

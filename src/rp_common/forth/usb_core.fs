@@ -60,7 +60,9 @@ begin-module usb-core
   \ written into this buffer at every boot, because which classes the
   \ device offers is read from the dictionary at boot (usb_device.fs).
   \ The budget with every class present is 9 for the header, 66 for CDC,
-  \ 23 for MSC and 79 for NCM: 177 of the 256.
+  \ 23 for MSC and 85 for NCM: 183 of the 256.  The class figures agree
+  \ with the whole-descriptor sizes measured per selection in
+  \ BRINGING_UP_USB_NCM.md.
   256 constant usb-config-buffer-size
   usb-config-buffer-size buffer: usb-config-buffer
 

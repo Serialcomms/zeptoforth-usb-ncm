@@ -711,3 +711,43 @@ the segment at `out-packet-window @ ` minus the unacknowledged span.
 - `ack-packets`, `add-in-tcp-packet` and the out-of-order insertion logic
   were read against sequence wraparound; comparisons are consistently
   difference-based and wrap-safe.
+
+## 17. A word in the saved mini-dictionary image cannot be shadowed across a reboot
+
+`src/common/forth/minidict.fs`, `init-flash-mini-dict` (280-301),
+`add-flash-mini-dict-start` / `add-flash-mini-dict-end`,
+`find-optimized-wid` (381-391); `src/common/forth/save_minidict.fs`.
+
+On a build whose setup ends with `mini-dict::save-flash-mini-dict`,
+compile to flash a constant whose name the build already defines, commit,
+and reboot: the new definition wins every lookup until the reboot and
+none after it.  The console itself then resolves the old word, so the
+shadow is not merely missed by one caller; it is invisible.
+
+Reproduction, on such a build, where the setup defined
+`true constant usb-ncm?` before the save:
+
+    compile-to-flash
+    false constant usb-ncm?
+    commit-flash
+    usb-ncm? .    \ 0 - the shadow wins
+    reboot
+    usb-ncm? .    \ -1 - the saved entry answers again
+
+The control shows reconstruction handles post-save words: define
+`: flagtest ." old" ;`, commit, shadow it with `: flagtest ." new" ;`,
+commit, reboot - `flagtest` still prints `new`.  Only a name already
+inside the saved image reverts.
+
+Mechanism, from reading: at boot `init-flash-mini-dict` loads the saved
+image, in which the old word already occupies its probe slot, then walks
+the flagged post-save words and re-admits them; with open addressing the
+same-name newcomer lands behind the existing entry, and `find-optimized`
+has no linear-flash fallback, so the saved entry answers first forever.
+Within a session the live additions happen to order the other way, which
+is why the shadow works until the reboot and the failure looks like lost
+flash.
+
+Recommendation: when reconstruction (or a live add) meets an entry with
+the same name and wordlist, replace it rather than probing past it; the
+newer word is always the correct answer.

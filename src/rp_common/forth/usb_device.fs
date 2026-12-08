@@ -28,21 +28,28 @@
 \ defining any of usb-cdc?, usb-msc? and usb-ncm? before including this
 \ file; whatever it leaves undefined takes the default below, which is the
 \ console and mass storage, as the builds have always been.  Then at every
-\ boot the dictionary is searched for constants of the same names, so the
-\ selection can be changed without rebuilding:
+\ boot the dictionary is searched for use-usb-cdc?, use-usb-msc? and
+\ use-usb-ncm?, so the selection can be changed without rebuilding:
 \
 \   compile-to-flash
-\   true constant usb-ncm?
+\   true constant use-usb-ncm?
 \   commit-flash
 \
 \ (commit-flash matters: flash writes are buffered, and a reboot before
-\ the flush loses the definition, leaving the build's own constant the
-\ newest in the dictionary) and a reboot - usb-detach-reboot (usb_core.fs) leaves the bus tidily,
-\ giving a hub time to see the device go and the host a clean
-\ re-enumeration - brings the device up with NCM.  A name not found takes
-\ the build's default, so a kernel with nothing compiled after it
-\ enumerates as built; recompiling a constant shadows the old one, so the
-\ latest compiled value wins.  Two guards apply at boot: a build whose
+\ the flush loses the definition) and a reboot - usb-detach-reboot
+\ (usb_core.fs) leaves the bus tidily, giving a hub time to see the
+\ device go and the host a clean re-enumeration - brings the device up
+\ with NCM.  A name not found takes the build's default, so a kernel with
+\ nothing compiled after it enumerates as built; recompiling a constant
+\ shadows the old one, so the latest compiled value wins.
+\
+\ The boot names differ from the build names deliberately.  The build
+\ constants sit inside the image save-flash-mini-dict stores, and a word
+\ in that image cannot be shadowed across a reboot: the shadow wins until
+\ the reboot, then the saved entry answers lookups again (noted for
+\ upstream in UPSTREAM_NOTES.md).  A name the build never defines is free
+\ of that: its first definition and every later shadow of it are newer
+\ than the save, which reconstruction handles.  Two guards apply at boot: a build whose
 \ console is USB keeps CDC whatever the flags say, because losing it
 \ would take the console too, and a selection with nothing in it falls
 \ back to the build's defaults.
@@ -134,9 +141,9 @@ begin-module usb-device
   \ Read the class flags, with the two guards the header describes: a USB
   \ console keeps CDC, and an empty selection becomes the build's own.
   : read-usb-class-flags ( -- )
-    s" usb-cdc?" usb-cdc? find-flag usb-console? or usb-cdc-enabled? !
-    s" usb-msc?" usb-msc? find-flag usb-msc-enabled? !
-    s" usb-ncm?" usb-ncm? find-flag usb-ncm-enabled? !
+    s" use-usb-cdc?" usb-cdc? find-flag usb-console? or usb-cdc-enabled? !
+    s" use-usb-msc?" usb-msc? find-flag usb-msc-enabled? !
+    s" use-usb-ncm?" usb-ncm? find-flag usb-ncm-enabled? !
     usb-cdc-enabled? @ usb-msc-enabled? @ or usb-ncm-enabled? @ or not if
       usb-cdc? usb-cdc-enabled? !
       usb-msc? usb-msc-enabled? !

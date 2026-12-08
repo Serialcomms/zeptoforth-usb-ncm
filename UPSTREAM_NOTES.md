@@ -739,15 +739,23 @@ The control shows reconstruction handles post-save words: define
 commit, reboot - `flagtest` still prints `new`.  Only a name already
 inside the saved image reverts.
 
-Mechanism, from reading: at boot `init-flash-mini-dict` loads the saved
-image, in which the old word already occupies its probe slot, then walks
-the flagged post-save words and re-admits them; with open addressing the
-same-name newcomer lands behind the existing entry, and `find-optimized`
-has no linear-flash fallback, so the saved entry answers first forever.
-Within a session the live additions happen to order the other way, which
-is why the shadow works until the reboot and the failure looks like lost
-flash.
+Mechanism, from the two adders: on a same-name match,
+`add-flash-mini-dict-end` (the live path, via the finalize hook) stores
+over the matching slot, which is why a shadow works within the session;
+`add-flash-mini-dict-start` (the boot reconstruction path) returns
+without storing, so the flagged newer word is never admitted and the
+image's entry answers every lookup, `find-optimized` having no
+linear-flash fallback.  The skip is not unconditionally wrong: the
+reconstruction walk runs newest first, so against an entry this walk
+placed, skipping correctly keeps the newer word, and shadowing a
+post-save word across a reboot works today for exactly that reason.  It
+is wrong only against entries the saved image placed, which are older
+than every flagged word.
 
-Recommendation: when reconstruction (or a live add) meets an entry with
-the same name and wordlist, replace it rather than probing past it; the
-newer word is always the correct answer.
+Recommendation: re-admit the flagged words oldest first through the
+replacing adder (or equivalently, make the insertion keep whichever of
+the two words is newer in the dictionary chain).  Each newer word then
+replaces, and the newest wins against image entries and within the walk
+alike.  Replacing on every match in the current newest-first walk would
+instead let an older flagged word overwrite a newer one, breaking the
+case that works today.

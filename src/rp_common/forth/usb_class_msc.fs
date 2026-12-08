@@ -114,6 +114,13 @@ begin-module usb-class-msc
   \ at the next command: a write already in its data phase completes.
   variable msc-write-protected?
 
+  \ The status wrapper is staged, then sent when the data phase, if the
+  \ command announced one, is over: its status, its residue, and how much
+  \ of a rejected OUT data phase remains to be accepted and discarded
+  variable csw-status
+  variable csw-residue
+  variable discard-remaining
+
   \ Whether the transport has stalled on an invalid command block wrapper.
   \ This latches: the bulk-only transport requires both bulk endpoints to
   \ stay stalled until the host asks for a reset, because an invalid
@@ -199,6 +206,10 @@ begin-module usb-class-msc
 
   \ Mode sense response length in bytes
   4 constant SCSI-mode-sense-response-size
+
+  \ The mode sense response is patched per request (the write protect
+  \ bit), so it is assembled here rather than sent from the flash copy
+  SCSI-mode-sense-response-size buffer: mode-sense-scratch
 
   create SCSI-request-sense-data
   $70 c,        \ error
@@ -351,45 +362,101 @@ begin-module usb-class-msc
     dup $ff and 8 lshift swap $ff00 and 8 rshift or SCSI-format-capacity-data 10 + uh!
   ;
 
+  \ What the wrapper in hand announced: how many data bytes it expects
+  \ to move, and whether they flow to the host
+  : CBW-announced ( -- bytes ) CBW-COPY CBW-dCBWDataTransferLength @ ;
+  : CBW-data-in? ( -- in? ) CBW-COPY CBW-bmCBWFlags c@ $80 and 0<> ;
+
+  \ Send the staged status wrapper.  Runs with the IN endpoint idle: at
+  \ command time for a command with no data phase, or from the phase 0
+  \ completion of whatever data preceded it.
+  : send-csw ( -- )
+    CBW-COPY CBW-dCBWTag CSW CSW-dCSWTag 4 move
+    csw-residue @ CSW CSW-dCSWDataResidue !
+    csw-status @ CSW CSW-bCSWStatus c!
+    CSW EP4-to-Host dpram-address @ msc-csw-size move
+    -1 response-cmd !
+    EP4-to-Host msc-csw-size usb-send-data-packet
+  ;
+
+  \ Finish the command in hand.  The medium checks run only when nothing
+  \ staged a failure already, so a rejection's status and sense survive
+  \ the data phase that followed them.
   : SCSI-response ( -- )
     response-cmd @ 0 >= if
-      CBW-COPY CBW-dCBWTag CSW CSW-dCSWTag 4 move
-      0 CSW CSW-dCSWDataResidue !
-      0 { r-val }
-      blks 0= medium-changed? @ or if 1 to r-val else 0 to r-val then
-      response-cmd @ case
-        SCSI_CMD_TEST_UNIT_READY of
-          r-val CSW CSW-bCSWStatus c!
-        endof
-        SCSI_CMD_READ_CAPACITY_10 of
-          r-val CSW CSW-bCSWStatus c!
-        endof
-        SCSI_CMD_READ_10 of
-          r-val CSW CSW-bCSWStatus c!
-        endof
-        SCSI_CMD_WRITE_10 of
-          r-val CSW CSW-bCSWStatus c!
-        endof
-        0 CSW CSW-bCSWStatus c!
-      endcase
-      CSW EP4-to-Host dpram-address @ msc-csw-size move
-      -1 response-cmd !
-      0 pending-sense !
-      EP4-to-Host msc-csw-size usb-send-data-packet
+      csw-status @ 0= if
+        0 { r-val }
+        blks 0= medium-changed? @ or if 1 to r-val then
+        response-cmd @ case
+          SCSI_CMD_TEST_UNIT_READY of r-val endof
+          SCSI_CMD_READ_CAPACITY_10 of r-val endof
+          SCSI_CMD_READ_10 of r-val endof
+          SCSI_CMD_WRITE_10 of r-val endof
+          0 swap
+        endcase
+        csw-status !
+        0 pending-sense !
+      then
+      send-csw
     then
   ;
 
-  \ Fail the command in hand with CHECK CONDITION, holding the given sense
-  \ data for the REQUEST SENSE that asks why
-  : SCSI-check-condition-response { sense-data -- }
+  : stage-check-condition { sense-data -- }
+    sense-data pending-sense !
+    1 csw-status !
+    CBW-announced csw-residue !
+  ;
+
+  \ Fail the command in hand at once, without seeing a data phase out.
+  \ For exception recovery, where the data phase may be half done and the
+  \ host is going to recover the transport anyway.
+  : send-check-condition ( sense-data -- )
     response-cmd @ 0 >= if
-      CBW-COPY CBW-dCBWTag CSW CSW-dCSWTag 4 move
-      0 CSW CSW-dCSWDataResidue !
-      1 CSW CSW-bCSWStatus c!
-      CSW EP4-to-Host dpram-address @ msc-csw-size move
-      -1 response-cmd !
-      sense-data pending-sense !
-      EP4-to-Host msc-csw-size usb-send-data-packet
+      stage-check-condition
+      send-csw
+    else
+      drop
+    then
+  ;
+
+  \ Fail the command in hand with CHECK CONDITION, holding the given
+  \ sense data for the REQUEST SENSE that asks why.  The wrapper is
+  \ staged and the data phase the wrapper announced is seen out first,
+  \ as the transport requires: no data means the wrapper goes now; data
+  \ to the host is ended empty with a zero length packet, whose
+  \ completion sends the wrapper; data from the host is accepted and
+  \ discarded until the announced bytes have passed, and the wrapper
+  \ follows them.  Callers reject at command time, before any data has
+  \ moved, so the announced length is exactly what remains.
+  : SCSI-check-condition-response ( sense-data -- )
+    response-cmd @ 0 >= if
+      stage-check-condition
+      CBW-announced 0= if
+        send-csw
+      else
+        CBW-data-in? if
+          EP4-to-Host 0 usb-send-data-packet
+        else
+          CBW-announced discard-remaining !
+          3 CBW-phase !
+        then
+      then
+    else
+      drop
+    then
+  ;
+
+  \ Send a command's response data, no more of it than the host asked
+  \ for, recording the residue.  Asked for none, there is no data stage,
+  \ and the command finishes at once.
+  : send-response-data { addr bytes -- }
+    bytes CBW-announced min { actual }
+    CBW-announced actual - csw-residue !
+    actual 0> if
+      addr EP4-to-Host dpram-address @ actual move
+      EP4-to-Host actual usb-send-data-packet
+    else
+      SCSI-response
     then
   ;
 
@@ -439,10 +506,9 @@ begin-module usb-class-msc
   : SCSI-command { adr len -- }
     adr c@ case
       SCSI_CMD_INQUIRY of                  \ INQUIRY
-        SCSI-inquiry-response-data EP4-to-Host dpram-address @
-        SCSI-inquiry-response-size move
         SCSI_CMD_INQUIRY response-cmd !
-        EP4-to-Host SCSI-inquiry-response-size usb-send-data-packet
+        SCSI-inquiry-response-data SCSI-inquiry-response-size
+        send-response-data
       endof
 
       SCSI_CMD_TEST_UNIT_READY of                  \ Test unit ready
@@ -455,8 +521,7 @@ begin-module usb-class-msc
         blks if
           blks block-count 1 - reverse-byte-order SCSI-capacity-data !
           blks block-size  reverse-byte-order SCSI-capacity-data 4 + !
-          SCSI-capacity-data EP4-to-Host dpram-address @ SCSI-capacity-size move
-          EP4-to-Host SCSI-capacity-size usb-send-data-packet
+          SCSI-capacity-data SCSI-capacity-size send-response-data
         else
           SCSI-response
         then
@@ -469,6 +534,7 @@ begin-module usb-class-msc
           CBW-COPY CBW-dCBWCB  7 + dup c@ swap 1+ c@ swap 8 lshift or
           ( lba num -- )
           2dup lba-range-valid? if
+            dup blks block-size * CBW-announced swap - 0 max csw-residue !
             1 CBW-phase !
             LBA-COUNT !
             LBA-CURRENT !
@@ -484,13 +550,11 @@ begin-module usb-class-msc
       endof
 
       SCSI_CMD_MODE_SENSE of                  \ mode sense
-        SCSI-mode-sense-response-data EP4-to-Host dpram-address @
-        SCSI-mode-sense-response-size move
-        msc-write-protected? @ if
-          $80 EP4-to-Host dpram-address @ 2 + c!
-        then
         SCSI_CMD_MODE_SENSE response-cmd !
-        EP4-to-Host SCSI-mode-sense-response-size usb-send-data-packet
+        SCSI-mode-sense-response-data mode-sense-scratch
+        SCSI-mode-sense-response-size move
+        msc-write-protected? @ if $80 mode-sense-scratch 2 + c! then
+        mode-sense-scratch SCSI-mode-sense-response-size send-response-data
       endof
 
       SCSI_CMD_START_STOP_UNIT of                  \ handle STOP START UNIT
@@ -511,6 +575,7 @@ begin-module usb-class-msc
           CBW-COPY CBW-dCBWCB  7 + dup c@ swap 1+ c@ swap 8 lshift or
           ( lba num -- )
           2dup lba-range-valid? if
+            dup blks block-size * CBW-announced swap - 0 max csw-residue !
             2 CBW-phase !
             LBA-COUNT !
             LBA-CURRENT !
@@ -533,9 +598,8 @@ begin-module usb-class-msc
       SCSI_CMD_READ_FORMAT_CAPACITIES of                \ read format capacities
         SCSI_CMD_READ_FORMAT_CAPACITIES response-cmd !
         SCSI-prepare-format-capacity-data
-        SCSI-format-capacity-data EP4-to-Host dpram-address @
-        SCSI-format-capacity-size move
-        EP4-to-Host SCSI-format-capacity-size usb-send-data-packet
+        SCSI-format-capacity-data SCSI-format-capacity-size
+        send-response-data
       endof
 
       SCSI_CMD_REQUEST_SENSE of                \ request sense
@@ -553,9 +617,8 @@ begin-module usb-class-msc
             then
           then
         then
-        EP4-to-Host dpram-address @ SCSI-request-sense-size move
         SCSI_CMD_REQUEST_SENSE response-cmd !
-        EP4-to-Host SCSI-request-sense-size usb-send-data-packet
+        SCSI-request-sense-size send-response-data
       endof
 
       SCSI_CMD_SYNCHRONIZE_CACHE_10 of                \ SYNCHRONIZE CACHE
@@ -595,6 +658,8 @@ begin-module usb-class-msc
   : CBW-parse { CBW bytes -- }
     CBW bytes CBW-valid? if
       CBW CBW-COPY msc-cbw-size move
+      0 csw-status !
+      CBW-announced csw-residue !
       CBW CBW-dCBWCB CBW CBW-bCBWCBLength c@  SCSI-command
     else
       CBW-stall
@@ -640,6 +705,13 @@ begin-module usb-class-msc
           false EP4-to-Pico callback-handler @ execute
         then
       endof
+      3 of                      \ a rejected command's data, discarded
+        EP4-to-Pico transfer-bytes @ negate discard-remaining +!
+        discard-remaining @ 0 <= if
+          0 CBW-phase !
+          send-csw
+        then
+      endof
     endcase
     CBW-stalled? @ not if
       EP4-to-Pico msc-data-packet-size usb-receive-data-packet
@@ -682,7 +754,7 @@ begin-module usb-class-msc
     1 msc-faults +!
     exception msc-last-fault !
     0 CBW-phase !
-    SCSI-request-sense-data-medium-error SCSI-check-condition-response
+    SCSI-request-sense-data-medium-error send-check-condition
     rearm-out? CBW-stalled? @ not and if
       EP4-to-Pico msc-data-packet-size usb-receive-data-packet
     then
@@ -813,6 +885,9 @@ begin-module usb-class-msc
     \ status wrapper just as the host is resynchronising
     -1 response-cmd !
     0 pending-sense !
+    0 csw-status !
+    0 csw-residue !
+    0 discard-remaining !
     false CBW-stalled? !
     0 LBA-CURRENT !
     0 LBA-COUNT !

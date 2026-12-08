@@ -31,7 +31,9 @@
 \ which is what a host gets by formatting the drive mass storage presents.
 \ init-file-server reads that partition, so format and populate the drive
 \ first, and eject it before serving: nothing arbitrates between the host
-\ writing blocks and this reading them.
+\ writing blocks and this reading them.  true
+\ usb-class-msc::msc-write-protect! before serving is the guard the host
+\ cannot forget: the medium goes read-only at the device until released.
 \
 \ After bringing the link up with usb-ncm-net::init-static-ipv4 or
 \ usb-ncm-net::init-dhcp-ipv4:

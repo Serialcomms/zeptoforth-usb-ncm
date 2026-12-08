@@ -300,9 +300,13 @@ buffer the directory lister reads into, and since the names it receives are
 ### Watch for
 
 Nothing arbitrates between the host writing blocks over mass storage and
-the file server reading them. Eject the drive on the host before serving;
-that sends SYNCHRONIZE CACHE, which `usb_class_msc.fs` answers with
-`blks flush-blocks`, so ejecting is sufficient.
+the file server reading them, so the two must not happen at once. Eject
+the drive on the host before serving; that sends SYNCHRONIZE CACHE, which
+`usb_class_msc.fs` answers with `blks flush-blocks`. For a guard the host
+cannot forget, `true usb-class-msc::msc-write-protect!` before serving
+makes the medium read-only at the device, with writes refused and the
+mode sense saying so; release it, let the host edit, and rebuild the
+filesystem view before serving again.
 
 `init-fs` reads the MBR and the FAT32 partition in slot 0, so it raises on
 an unformatted drive rather than reporting anything friendlier.

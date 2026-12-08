@@ -91,8 +91,14 @@ begin-module usb-class-msc
   variable LBA-CURRENT
   variable LBA-COUNT
 
-  \ Flag to signal unsupported command
-  variable SCSI-unsupported?
+  \ Sense data the next REQUEST SENSE answers with, after a command was
+  \ answered with CHECK CONDITION, or 0 to let the medium state decide
+  variable pending-sense
+
+  \ Commands that failed with an exception from the block device, and the
+  \ last exception itself, for inspection from the console
+  variable msc-faults
+  variable msc-last-fault
 
   \ Whether the transport has stalled on an invalid command block wrapper.
   \ This latches: the bulk-only transport requires both bulk endpoints to
@@ -228,6 +234,30 @@ begin-module usb-class-msc
   0 c, 0 c, 0 c,
   \ 18 bytes total
 
+  create SCSI-request-sense-data-lba-range
+  $70 c,        \ error
+  $00 c,
+  $05 c,        \ illegal request
+  0 c, 0 c, 0 c, 0 c,
+  $0a c,        \ 10 additional bytes
+  0 c, 0 c, 0 c, 0 c,
+  $21 c, $00 c,       \ logical block address out of range
+  0 c,
+  0 c, 0 c, 0 c,
+  \ 18 bytes total
+
+  create SCSI-request-sense-data-medium-error
+  $70 c,        \ error
+  $00 c,
+  $03 c,        \ medium error
+  0 c, 0 c, 0 c, 0 c,
+  $0a c,        \ 10 additional bytes
+  0 c, 0 c, 0 c, 0 c,
+  $11 c, $00 c,       \ unrecovered read error
+  0 c,
+  0 c, 0 c, 0 c,
+  \ 18 bytes total
+
   \ Request sense response length in bytes
   18 constant SCSI-request-sense-size
 
@@ -318,19 +348,21 @@ begin-module usb-class-msc
       endcase
       CSW EP4-to-Host dpram-address @ msc-csw-size move
       -1 response-cmd !
-      false SCSI-unsupported? !
+      0 pending-sense !
       EP4-to-Host msc-csw-size usb-send-data-packet
     then
   ;
 
-  : SCSI-check-condition-response { unsupported? -- }
+  \ Fail the command in hand with CHECK CONDITION, holding the given sense
+  \ data for the REQUEST SENSE that asks why
+  : SCSI-check-condition-response { sense-data -- }
     response-cmd @ 0 >= if
       CBW-COPY CBW-dCBWTag CSW CSW-dCSWTag 4 move
       0 CSW CSW-dCSWDataResidue !
       1 CSW CSW-bCSWStatus c!
       CSW EP4-to-Host dpram-address @ msc-csw-size move
       -1 response-cmd !
-      unsupported? SCSI-unsupported? !
+      sense-data pending-sense !
       EP4-to-Host msc-csw-size usb-send-data-packet
     then
   ;
@@ -368,6 +400,16 @@ begin-module usb-class-msc
     then
   ;
 
+  \ Does the span a command names fit the medium?  Guards the end of the
+  \ medium and the wraparound of the 32-bit sum; a span the host should
+  \ never ask for, but a corrupt filesystem on its side can, and without
+  \ the check it reaches the block device as an out-of-range access.
+  : lba-range-valid? { lba count -- valid? }
+    lba count + { past-end }
+    past-end lba u>=
+    past-end blks block-count u<= and
+  ;
+
   : SCSI-command { adr len -- }
     adr c@ case
       SCSI_CMD_INQUIRY of                  \ INQUIRY
@@ -397,14 +439,19 @@ begin-module usb-class-msc
       SCSI_CMD_READ_10 of                  \ Read(10)
         SCSI_CMD_READ_10 response-cmd !
         blks if
-          CBW-COPY CBW-dCBWCB  2 + u@ reverse-byte-order                  \ Unaligned memory read !!!
+          CBW-COPY CBW-dCBWCB  2 + u@ reverse-byte-order
           CBW-COPY CBW-dCBWCB  7 + dup c@ swap 1+ c@ swap 8 lshift or
           ( lba num -- )
-          1 CBW-phase !
-          LBA-COUNT !
-          LBA-CURRENT !
-          ['] read-next-lba EP4-to-Host callback-handler !
-          read-next-lba
+          2dup lba-range-valid? if
+            1 CBW-phase !
+            LBA-COUNT !
+            LBA-CURRENT !
+            ['] read-next-lba EP4-to-Host callback-handler !
+            read-next-lba
+          else
+            2drop
+            SCSI-request-sense-data-lba-range SCSI-check-condition-response
+          then
         else
           SCSI-response
         then
@@ -434,11 +481,16 @@ begin-module usb-class-msc
           CBW-COPY CBW-dCBWCB  2 + u@ reverse-byte-order
           CBW-COPY CBW-dCBWCB  7 + dup c@ swap 1+ c@ swap 8 lshift or
           ( lba num -- )
-          2 CBW-phase !
-          LBA-COUNT !
-          LBA-CURRENT !
-          ['] write-next-lba EP4-to-Pico callback-handler !
-          true write-next-lba
+          2dup lba-range-valid? if
+            2 CBW-phase !
+            LBA-COUNT !
+            LBA-CURRENT !
+            ['] write-next-lba EP4-to-Pico callback-handler !
+            true write-next-lba
+          else
+            2drop
+            SCSI-request-sense-data-lba-range SCSI-check-condition-response
+          then
         else
           SCSI-response
         then
@@ -453,8 +505,8 @@ begin-module usb-class-msc
       endof
 
       SCSI_CMD_REQUEST_SENSE of                \ request sense
-        SCSI-unsupported? @ if
-          SCSI-request-sense-data-unsupported
+        pending-sense @ ?dup if
+          0 pending-sense !
         else
           medium-changed? @ if
             false medium-changed? !
@@ -479,7 +531,7 @@ begin-module usb-class-msc
       endof
 
       dup response-cmd !
-      true SCSI-check-condition-response
+      SCSI-request-sense-data-unsupported SCSI-check-condition-response
     endcase
   ;
 
@@ -570,6 +622,37 @@ begin-module usb-class-msc
   1 constant mounted-0
   2 constant mounted-1
 
+  \ Run one completion handler, catching anything it raises and restoring
+  \ the data stack, because try leaves the aborted word's operands behind
+  \ and this runs in a loop that must not accumulate them
+  : ep4-try { xt -- exception }
+    depth { base }
+    xt try { exception }
+    begin depth base > while drop repeat
+    exception
+  ;
+
+  \ A command died of an exception, from the block device or beneath it:
+  \ an SD card timing out, a read failing its checks, anything blocks
+  \ raise.  Without this the exception would kill the EP4 task and the
+  \ transport with it, silently, until the next reboot.  Instead the
+  \ command in hand is answered with CHECK CONDITION and medium-error
+  \ sense, and the transport returns to waiting for a wrapper.  The IN
+  \ endpoint is idle here: a handler runs on a completion, which cleared
+  \ it, and the exception struck before anything else was armed.  The
+  \ receive side is re-armed only when its own handler threw, because the
+  \ exception skipped the re-arm at the bottom of that handler and the
+  \ other handler leaves it armed.
+  : ep4-recover { rearm-out? exception -- }
+    1 msc-faults +!
+    exception msc-last-fault !
+    0 CBW-phase !
+    SCSI-request-sense-data-medium-error SCSI-check-condition-response
+    rearm-out? CBW-stalled? @ not and if
+      EP4-to-Pico msc-data-packet-size usb-receive-data-packet
+    then
+  ;
+
   : EP4-handler
     unmounted { mounted-state }
     systick-counter { begin-tick }
@@ -606,11 +689,15 @@ begin-module usb-class-msc
       begin
         EP4-to-Host-event @ if    \ EP4-to-Host interrupt
           0 EP4-to-Host-event !
-          ep4-handler-to-host
+          ['] ep4-handler-to-host ep4-try ?dup if
+            false swap ep4-recover
+          then
         then
         EP4-to-Pico-event @ if  \ EP4-to-Pico interrupt
           0 EP4-to-Pico-event !
-          ep4-handler-to-pico
+          ['] ep4-handler-to-pico ep4-try ?dup if
+            true swap ep4-recover
+          then
         then
       EP4-to-Host-event @ 0= EP4-to-Pico-event @ 0= and until
     again
@@ -690,7 +777,7 @@ begin-module usb-class-msc
     \ completion straggling in after a reset would answer it with a stale
     \ status wrapper just as the host is resynchronising
     -1 response-cmd !
-    false SCSI-unsupported? !
+    0 pending-sense !
     false CBW-stalled? !
     0 LBA-CURRENT !
     0 LBA-COUNT !
@@ -725,6 +812,8 @@ begin-module usb-class-msc
     s" USBS" CSW CSW-dCSWSignature swap move
     0 prevent-removal !
     false medium-changed? !
+    0 msc-faults !
+    0 msc-last-fault !
     reset-msc-transport
     EP4-task-init
   ;

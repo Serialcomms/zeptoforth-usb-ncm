@@ -759,3 +759,19 @@ replaces, and the newest wins against image entries and within the walk
 alike.  Replacing on every match in the current newest-first walk would
 instead let an older flagged word overwrite a newer one, breaking the
 case that works today.
+
+## 18. Small volumes get FAT16 or FAT12 from host formatters
+
+`src/common/forth/fat32.fs` mounts FAT32 alone, correctly refusing other
+widths at the version field check (1182). Every Linux formatter picks
+FAT16 below about half a gigabyte and FAT12 below a few megabytes, which
+is every zeptoforth flash block store, so a user who formats the mass
+storage drive with host defaults gets a filesystem the board then cannot
+mount. Worked around here by formatting from the board instead
+(extra/common/init_fat32.fs, wrapped for the file server), which also
+removes the host's tools from the geometry entirely. FAT16 support would
+mostly be contained behind the existing fat@/fat! methods plus a special
+case for the fixed root directory region; FAT12 adds packed entries
+straddling sector boundaries. Noted as an observation rather than a
+request: the board-side formatter is the better answer for board-owned
+media, and external media are where width support would earn its keep.

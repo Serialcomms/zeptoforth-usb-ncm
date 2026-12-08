@@ -108,6 +108,23 @@ begin-module usb-ncm-files
     ." filesystem already built; reboot to rebuild it" cr
   ;
 
+  \ Format the medium from the board: the master boot record, one FAT32
+  \ partition filling the store, and the filesystem, one sector to a
+  \ cluster, which suits a store this size.  Formatting from this side
+  \ ends the dependence on what the host's tools choose for a small
+  \ volume, which is FAT16 or FAT12 and a mount error here.  Available
+  \ when extra/common/init_fat32.fs was loaded, which the loader file
+  \ does; refused under a built filesystem view, so format, reboot,
+  \ populate from the host, and serve.  The host is told the medium
+  \ changed, so a drive it has mounted goes stale and wants remounting.
+  defined? init-fat32-tool [if]
+  : format-site-medium ( -- )
+    fs-built? @ triggers x-usb-ncm-fs-already-built
+    1 msc-blocks init-fat32-tool::init-partition-and-fat32
+    true usb-class-msc::medium-changed? !
+  ;
+  [then]
+
   \ Build the filesystem over the block store.  This reads the MBR and the
   \ FAT32 partition in slot 0, so it raises if the drive is unformatted.
   : init-fs ( -- )

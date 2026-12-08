@@ -192,19 +192,26 @@ re-polling, no `partprobe`, and the drive appears as promptly as a memory
 stick. Only a setup serving mass storage without this file loaded needs
 to do the hand-over itself; `usb::set-usb-blocks` is the word for it.
 
-**7. Format and populate from the host.** `lsblk` to find it, then force
-FAT32 — at these volume sizes every Linux tool picks FAT16 by default,
-which `fat32.fs` answers with `FAT32 version not supported`:
+**7. Format from the board, populate from the host.** On the board:
 
 ```
-sudo parted /dev/sdX --script mklabel msdos mkpart primary fat32 1MiB 100%
-sudo mkfs.vfat -F 32 /dev/sdX1
+usb-ncm-files::format-site-medium
 ```
 
-`mkfs` warns `Not enough clusters for a 32 bit FAT!`; expected at this
-size, and the sub-spec FAT32 it builds is fine for both ends. Mount, copy
-the tree in, `sync`, eject — and then leave the board alone for ten
-seconds. The host's eject flushes its own cache to the device, and the
+writes the MBR, one FAT32 partition filling the store, and the
+filesystem, and tells the host the medium changed. Formatting from the
+board ends the dependence on what the host's tools choose for a small
+volume — FAT16 or FAT12 by default, which `fat32.fs` answers with
+`FAT32 version not supported`. It is refused once the filesystem view
+has been built, so format before serving, or reboot first.
+
+Formatting from the host still works as the fallback, but FAT32 must be
+forced: `sudo mkfs.vfat -F 32 /dev/sdX1` on a partition made with
+`parted ... mkpart primary fat32`, and the
+`Not enough clusters for a 32 bit FAT!` warning is expected and benign.
+
+Then populate: mount the drive on the host, copy the tree in, `sync`,
+eject — and leave the board alone for ten seconds. The host's eject flushes its own cache to the device, and the
 board flushes its block cache to flash on the eject's SYNCHRONIZE CACHE
 and again on a timer; a reboot that races those can lose part of the
 write-back. The telltale of a partial loss is a file that lists but whose

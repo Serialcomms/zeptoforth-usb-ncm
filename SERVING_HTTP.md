@@ -164,7 +164,7 @@ BOOTSEL and copy it across.
 
 ```
 utils/codeload3.sh -B 115200 -p /dev/ttyUSB0 serial \
-    src/rp2350_16mib/forth/setup_full_usb_ncm_msc.fs
+    src/rp2350_16mib/forth/setup_full_usb_all.fs
 ```
 
 **3. Reboot.** This setup sets `usb-console?` true, so `init-usb-console`
@@ -181,26 +181,16 @@ utils/codeload3.sh -B 115200 -p /dev/ttyACM0 serial \
 **5. Reboot again.** `init-prng` only runs from the init chain, and
 zeptoIP's DHCP needs it.
 
-**6. Give the drive a medium.** Nothing does this for you: `init-usb`
-passes `usb-msc-blocks!` the result of
-`[ defined? usb-msc-blocks [if] usb-msc-blocks [else] 0 [then] ]`, and no
-word of that name exists in the tree, so the host sees a drive with no
-medium. Block zero is write-protected by `<blocks>`'s `new`, and block zero
-is the MBR the filesystem needs, so enable writes before handing the object
-over:
-
-```forth
-oo import
-blk import
-<blocks> class-size buffer: msc-blk
-<blocks> msc-blk init-object
-true msc-blk write-blk-block-zero!
-msc-blk usb-class-msc::usb-msc-blocks!
-```
-
-These compile to RAM and so are lost on the next reboot. The medium also
-appears after the host has already enumerated the drive, so the host needs
-to re-poll — `sudo partprobe`, or unplug and replug.
+**6. The drive's medium is handed over for you.** The file-server layer
+ends with `initializer init-msc-medium` (`usb_ncm_files_ipv4.fs`), which
+builds a `<blocks>` object over the flash block store, enables writes to
+block zero — the MBR the host's formatting must lay down, which
+`<blocks>`'s `new` otherwise write-protects — and passes it to
+`usb-class-msc::usb-msc-blocks!`. An initializer runs before the device
+attaches, so the drive enumerates with its medium already present: no
+re-polling, no `partprobe`, and the drive appears as promptly as a memory
+stick. Only a setup serving mass storage without this file loaded needs
+to do the hand-over itself; `usb::set-usb-blocks` is the word for it.
 
 **7. Format and populate from the host.** `lsblk` to find it, an MBR with a
 FAT32 partition in slot 0, copy the tree in, then eject.

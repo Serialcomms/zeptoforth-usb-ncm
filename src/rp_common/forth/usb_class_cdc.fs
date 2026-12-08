@@ -29,6 +29,16 @@
 \
 \ Requires usb_core.fs.
 
+\ The console's public flag lives in the usb module, where it is
+\ documented (docs/words/console.md); the module is created here, owned
+\ by the console class, and usb.fs continues it.
+begin-module usb
+
+  \ Are USB console special characters enabled?
+  variable usb-special-enabled?
+
+end-module> import
+
 begin-module usb-class-cdc
 
   usb import
@@ -418,6 +428,7 @@ begin-module usb-class-cdc
   : init-cdc ( -- )
     init-port-signals
     false line-notification-complete? !
+    true usb-special-enabled? !
   ;
 
   \ Called when the host sets the device configuration

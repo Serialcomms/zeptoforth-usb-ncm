@@ -435,6 +435,13 @@ begin-module usb-class-ncm
   \ has first been selected they hold whatever was last at that address.
   variable ncm-data-live?
 
+  \ Orderly detach waits, in milliseconds, set in init-ncm and changeable
+  \ from the console: how long a notification gets to reach the host, and
+  \ how long the host gets to take the data interface down itself once
+  \ told the link is down
+  variable ncm-detach-notify-ms
+  variable ncm-detach-link-ms
+
   \ This class's data interface number
   : ncm-data-interface ( -- interface )
     ncm-comm-interface @ 1+
@@ -1326,6 +1333,8 @@ begin-module usb-class-ncm
     0 ncm-frame-handler !
     0 ncm-tx-handler !
     init-ncm-counters
+    100 ncm-detach-notify-ms !
+    500 ncm-detach-link-ms !
     ncm-task-init
   ;
 
@@ -1348,6 +1357,69 @@ begin-module usb-class-ncm
     ncm-notify-idle ncm-notify-state !
   ;
 
+  \ ------------------------------------------------------------------
+  \ Orderly detach
+  \ ------------------------------------------------------------------
+  \
+  \ Called from the core's detach path (usb-orderly-detach and the reboot
+  \ hook) so the bus is left tidily: the host is told the link is down,
+  \ given the chance to take the data interface down itself, and only then
+  \ are the data endpoints stopped.  Told the link is down, the host's NCM
+  \ driver deselects the data interface's alternate setting, which runs the
+  \ class's own stop path and stops traffic before anything is pulled away.
+  \ The waits are bounded so a host that does not bother cannot hang the
+  \ caller, and every step is a no-op when already done, so running the
+  \ sequence twice is harmless.  The waits themselves are
+  \ ncm-detach-notify-ms and ncm-detach-link-ms, defined with the other
+  \ state variables and set in init-ncm.
+
+  \ Wait for a condition to hold, up to a limit, polling once a
+  \ millisecond.  True if it held before the limit ran out.  A busy wait,
+  \ like the reboot hook's own delays, because the detach path can run on
+  \ the way into a reset.
+  : ncm-wait-until ( xt limit-ms -- met? )
+    0 false { xt limit waited met? }
+    begin
+      xt execute to met?
+      met? not waited limit < and
+    while
+      1000. timer::delay-us
+      1 +to waited
+    repeat
+    met?
+  ;
+
+  \ Is the notification endpoint free to carry another notification?
+  \ ncm-send-notification does not check, so asking first is what keeps
+  \ this from writing over one still in flight.
+  : ncm-notify-idle? ( -- idle? )
+    ncm-notify-state @ ncm-notify-idle =
+    EP5-to-Host endpoint-busy? @ 0= and
+  ;
+
+  \ Has the host taken the data interface down?
+  : ncm-host-link-down? ( -- down? )
+    ncm-data-live? @ 0=
+  ;
+
+  \ Tell the host the link is down, if there is a link and the endpoint is
+  \ free to say so.  A courtesy: the teardown goes ahead either way.
+  : ncm-report-link-down ( -- )
+    ncm-link-up? if
+      ['] ncm-notify-idle? ncm-detach-notify-ms @ ncm-wait-until if
+        false ncm-send-network-connection
+        ['] ncm-notify-idle? ncm-detach-notify-ms @ ncm-wait-until drop
+      then
+    then
+  ;
+
+  \ Called from the reboot hook and usb-orderly-detach
+  : detach-ncm ( -- )
+    ncm-report-link-down
+    ['] ncm-host-link-down? ncm-detach-link-ms @ ncm-wait-until drop
+    ncm-stop-data
+  ;
+
   \ Register the NCM class driver with the USB core
   : register-ncm-class { first-interface -- }
     register-usb-class { driver }
@@ -1356,6 +1428,7 @@ begin-module usb-class-ncm
     ['] init-ncm             driver class-init-hook !
     ['] configure-ncm        driver class-configured-hook !
     ['] reset-ncm            driver class-reset-hook !
+    ['] detach-ncm           driver class-detach-hook !
     ['] ncm-request-to-host  driver class-request-to-host-hook !
     ['] ncm-request-to-pico  driver class-request-to-pico-hook !
     ['] ncm-set-interface    driver class-set-interface-hook !

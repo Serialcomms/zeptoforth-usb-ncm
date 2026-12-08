@@ -36,13 +36,6 @@
 \ Load order: usb_constants.fs, usb_cdc_buffers.fs, usb_core.fs, the class
 \ files, usb_device.fs, usb.fs.
 
-begin-module usb
-
-  \ Are USB console special characters enabled?
-  variable usb-special-enabled?
-
-end-module> import
-
 begin-module usb-core
 
   armv6m import
@@ -1327,6 +1320,38 @@ begin-module usb-core
     0 USB_MAIN_CONTROL !
   ;
 
+  \ How long to stay detached before anything else happens, such as the
+  \ reset usb-detach-reboot goes on to.  The host needs only milliseconds
+  \ to process a disconnect, but a hub that is slow to notice is the
+  \ reason this exists, so the wait is generous rather than minimal.  Set
+  \ in init-usb-core and changeable from the console.
+  variable usb-detach-settle-ms
+
+  \ Take the device off the bus tidily.  Every class driver's detach hook
+  \ runs first, from the top of the stack down, so at each step the other
+  \ end has already been told what is coming: the NCM class tells the
+  \ host the link is down and gives it the chance to take the data
+  \ interface down itself, the CDC class drops the modem signals.  Then
+  \ the device is removed and left detached long enough for the host to
+  \ see it go.  The reboot hook runs the same class hooks, so a plain
+  \ reboot is already orderly; this word is the sequence on its own, for
+  \ a UART console build where the board should stay up to be watched.
+  : usb-orderly-detach ( -- )
+    false usb-device-connected? !
+    false usb-device-configured? !
+    false usb-readied? !
+    detach-usb-classes
+    usb-remove-device
+    usb-detach-settle-ms @ 1000 * 0 timer::delay-us
+  ;
+
+  \ Orderly detach, then reset.  The reboot hook's own pass over the
+  \ class detach hooks finds everything already down and does nothing.
+  : usb-detach-reboot ( -- )
+    usb-orderly-detach
+    reboot
+  ;
+
   \ Reset USB hardware and wait until complete
   : reset-usb-hardware ( -- )
     RESETS_USBCTRL RESETS_RESET_Set !
@@ -1383,10 +1408,10 @@ begin-module usb-core
     0 sof-callback-handler !
     USB_DPRAM_Base dpram-size 0 fill
     init-usb-default-endpoints
-    true usb::usb-special-enabled? !
     false usb-device-connected? !
     false usb-device-configured? !
     false usb-readied? !
+    250 usb-detach-settle-ms !
     init-usb-classes
     start-usb-hardware
     init-usb-reboot-hook

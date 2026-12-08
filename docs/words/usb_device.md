@@ -123,8 +123,17 @@ own message.
 ( -- addr )
 
 SYNCHRONIZE CACHE commands received, each of which flushed the block
-cache: whether a host's eject flushes to flash, or only the settle timer
-stands between a reboot and losing the write-back, read from the bench.
+cache. Measured on the bench: Ubuntu's eject sends none, which is why
+the flush also rides START STOP UNIT and the class detach hook.
+
+##### `msc-stops`
+( -- addr )
+
+START STOP UNIT commands received — a host's eject, typically. Each
+flushes the block cache before its status returns, so an eject means the
+data is in flash whatever the host did or did not send first; the class
+detach hook flushes too, so an orderly detach or reboot cannot race the
+write-back.
 
 ### `usb-class-ncm`
 

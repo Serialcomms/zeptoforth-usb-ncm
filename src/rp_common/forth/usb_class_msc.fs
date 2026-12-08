@@ -106,6 +106,11 @@ begin-module usb-class-msc
   \ question this answers from the bench
   variable msc-syncs
 
+  \ START STOP UNIT commands received, likewise for the bench: a host's
+  \ eject reaches the device this way when it sends no SYNCHRONIZE CACHE
+  \ at all, which Ubuntu's was measured doing
+  variable msc-stops
+
   \ Whether the medium is write protected.  Set with msc-write-protect!,
   \ which also raises a unit attention so the host revalidates and sees
   \ the change.  Enforced on WRITE 10, which is refused with
@@ -559,6 +564,12 @@ begin-module usb-class-msc
 
       SCSI_CMD_START_STOP_UNIT of                  \ handle STOP START UNIT
         SCSI_CMD_START_STOP_UNIT response-cmd !
+        1 msc-stops +!
+        \ A host's eject arrives here, and the one measured sent no
+        \ SYNCHRONIZE CACHE first, so the flush rides this command: the
+        \ status goes back only once the cache is in flash, which is what
+        \ an eject is for
+        blks if blks flush-blocks then
         SCSI-response
       endof
 
@@ -936,6 +947,7 @@ begin-module usb-class-msc
     0 msc-faults !
     0 msc-last-fault !
     0 msc-syncs !
+    0 msc-stops !
     false msc-write-protected? !
     reset-msc-transport
     EP4-task-init
@@ -950,12 +962,22 @@ begin-module usb-class-msc
   \ Register the mass storage class driver with the USB core.  Its single
   \ interface has only alternate setting 0, so it needs no
   \ class-set-interface-hook; the core handles SET_INTERFACE for it.
+  \ Called from the reboot hook and usb-orderly-detach: whatever is
+  \ dirty in the block cache goes to flash before the device leaves the
+  \ bus or resets.  The periodic flush and the eject-time flush normally
+  \ leave nothing to do; this is the guarantee that a reboot cannot race
+  \ them, which one measurably did.
+  : detach-msc ( -- )
+    blks if blks flush-blocks then
+  ;
+
   : register-msc-class { first-interface -- }
     register-usb-class { driver }
     first-interface msc-interface-count driver class-interfaces!
     ['] init-msc             driver class-init-hook !
     ['] configure-msc        driver class-configured-hook !
     ['] reset-msc-transport  driver class-reset-hook !
+    ['] detach-msc           driver class-detach-hook !
     ['] msc-request-to-host  driver class-request-to-host-hook !
     ['] msc-request-to-pico  driver class-request-to-pico-hook !
     ['] ep4-notify-to-host  msc-data-ep register-ep-to-host

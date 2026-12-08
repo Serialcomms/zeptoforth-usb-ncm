@@ -1444,7 +1444,7 @@ begin-module usb-core
     false usb-device-connected? !
     false usb-device-configured? !
     false usb-readied? !
-    250 usb-detach-settle-ms !
+    333 usb-detach-settle-ms !
     init-usb-classes
     start-usb-hardware
     init-usb-reboot-hook

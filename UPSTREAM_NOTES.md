@@ -480,3 +480,234 @@ This was a configuration error here, not a fault in the stack. It is
 mentioned only because the failure gives no indication of its cause, and
 anything that made the conflict visible — at `start-server`, or from the
 endpoint process — would have saved a long afternoon.
+
+# Review of 2026-12-08: scheduling, locking and TCP behaviour on the fast path
+
+A source review of zeptoIP's IPv4/TCP path, prompted by the frame-layer
+measurements in MEASUREMENTS.md: the same board moves 495 kB/s each way
+simultaneously at the Ethernet frame layer in Forth, and ~275 kB/s one way
+through zeptoIP. Items 8 to 16 below are what the review found between
+those two numbers, plus the correctness defects met on the way. Line
+numbers are from this tree at 062dde38; the zeptoIP sources are unmodified
+from upstream. The missing delayed ACK (RFC 1122 §4.2.3.2) is already
+recorded in MEASUREMENTS.md and not repeated here.
+
+## 8. Every queue handoff is a polled spin, so its latency is a scheduler round trip
+
+`extra/rp_common/net/buffer_queue.fs`, `put-buffer` (138-158) and
+`get-buffer` (161-182).
+
+Both loop on `poll-put-buffer`/`poll-buffer` with `pause-reschedule-last`
+between attempts. Nothing wakes the waiter when the queue state changes:
+a frame put into an empty receive queue is noticed when the frame process
+next comes around the ready queue, and a slot freed in a full transmit
+queue likewise. `slock::claim-slock` spins the same way
+(`src/common/forth/slock.fs:50-56`). The frame process, the endpoint
+process and user tasks all run at the default priority 0
+(`frame_process.fs:197` spawns with no priority set;
+`endpoint_process.fs:163` defaults to 0), so every handoff on the
+receive-process-acknowledge path costs one trip around all ready tasks of
+priority 0, on two cores (`frame-process` is pinned to core 1,
+`frame_process.fs:197`; the frame device's task is typically on core 0).
+
+Measured consequence on this fork: handoff and queue stages of 0.10 and
+0.65 ms per frame, and an empty measurement window of 0.077-0.119 ms,
+against ~0.05 ms of bus time for a 64-byte packet. Any compute-bound task
+at priority 0 adds its whole slice to every handoff.
+
+Recommendation: give each buffer queue a semaphore (give on put when it
+was empty, on retire when it was full; take instead of the poll loop), or
+at least document that the stack's tasks should be raised above priority 0.
+Either removes the dependence of per-frame latency on unrelated tasks.
+
+## 9. The endpoint lock is held across segment construction, checksum and an unbounded wait for transmit queue space
+
+`extra/rp_common/net/net_ipv4.fs`, `send-tcp-endpoint` (4451-4519) and
+`send-data-ack` (4524-4554); `construct-and-send-frame` (3761-3784).
+
+The quotation `send-tcp-endpoint` runs under `with-endpoint` (4470-4505)
+calls `send-data-ack` (4488), so the segment goes out while the endpoint
+lock is held. That call,
+still under the lock, takes `outgoing-buf-lock` (3782), moves the payload
+into the shared `outgoing-buf`, computes the TCP checksum over it in
+software (4540-4544), and calls `put-tx-frame` (3774) — which, with the
+transmit queue full, is `put-buffer`'s poll loop under
+`task::no-timeout` (3762): an unbounded wait holding both locks.
+
+Incoming ACK processing takes the same endpoint lock
+(`process-ipv4-ack-packet`, 3184-3221), so the frame process stalls on
+the sender for the whole construction, and behind the transmit queue when
+it is full. With one `outgoing-buf` per interface (all senders serialize
+on `outgoing-buf-lock`, 3782), transmit backpressure propagates into
+receive processing: the per-segment ACK for received data is also sent
+under the endpoint lock from the frame process itself
+(`process-ipv4-basic-ack`, 3263-3274), through the same shared buffer and
+the same queue. This couples the two directions, which bears directly on
+the frame layer running full duplex while zeptoIP has only been measured
+one way. `retire-rx-data`'s buffer compaction `move` (893-899, up to the
+whole 6000-byte in-buffer) also runs under the endpoint lock.
+
+Recommendation: drop the endpoint lock before constructing and enqueueing
+a segment (snapshot seq/ack/window under the lock, build and send
+outside it), and bound or fail the transmit-queue wait rather than
+holding locks across it.
+
+## 10. The frame process refreshes every endpoint after every frame, and an idle established connection emits a bare ACK every 800 ms forever
+
+`extra/rp_common/net/frame_process.fs` 182-183;
+`extra/rp_common/net/net_ipv4.fs`, `refresh-interface` (5171-5224),
+`endpoint-refresh-ready?` (1993-2021), `next-endpoint-refresh-timeout@`
+(2041-2088), `escalate-endpoint-refresh` (2090-2128).
+
+`run-frame-process` calls `process-refresh` after every received frame,
+not only on the `refresh-interval` timeout. Each call walks DHCP state,
+the time-wait list, and all `max-endpoints` endpoints, taking each
+endpoint's lock and computing `init * multiplier^refreshes` in S31.32
+fixed point (`s>f fi** f*`, 2050-2052) per endpoint — per frame. This is
+pure per-frame overhead in the hot path, and it contends the endpoint
+locks against user tasks.
+
+Separately, for an endpoint in TCP_ESTABLISHED or TCP_CLOSE_WAIT with no
+traffic, the refresh fires at 100 ms, escalates 200, 400, then clamps at
+`established-max-refreshes` (3): a bare ACK every 800 ms, forever, per
+idle connection (5181-5198; config 144-151). The code that suppressed
+this when nothing was missing (`established-no-missing-refresh-timeout`,
+5000) is commented out (2046-2063, 2095-2100). RFC 1122 §4.2.3.6 has
+keep-alives off by default with a two-hour floor. Over a USB NCM link
+each ACK is its own NTB and USB transfer and wakes the host; it is the
+same cost pattern as the time-wait ACKs of item 4, but permanent.
+
+Recommendation: run `process-refresh` only on the timeout branch (the
+frame branch already has fresh input to react to), and make the
+established-state refresh conditional on outstanding or missing data —
+reinstating the no-missing timeout path would do.
+
+## 11. Loss recovery is a fixed 150 ms go-back-N timeout, and every arriving ACK restarts it
+
+`extra/rp_common/net/net_ipv4.fs`, `send-tcp-endpoint` (4474-4484),
+`start-endpoint-timeout` (1593-1598), `increase-endpoint-timeout`
+(1600-1607), `resend-packets` (307-315), `ack-packets` (175-207);
+`net_config.fs` 97-106.
+
+There is no RTT estimate: the retransmit timeout is `init-timeout`
+(1500 ticks, 150 ms), doubling once (`max-retransmits` is 1, so the
+backoff exponent clamps at 2^1 = 300 ms) however many retransmissions
+occur. On expiry `resend-packets` rewinds to the acked offset: the whole
+outstanding window is resent. There is no fast retransmit: a duplicate
+ACK is discarded without count (`ack-packets` exits at 179 when the ack
+precedes `first-out-packet-seq`), and `process-ipv4-ack-packet` calls
+`start-endpoint-timeout` on every ACK it accepts (3220) — including ones
+that acknowledge nothing new — so duplicate ACKs push the retransmit
+timer out rather than advancing recovery, and also zero
+`endpoint-retransmits`, defeating the backoff.
+
+On this link the RTT is ~2 ms, so one lost frame (e.g. a receive-queue
+drop under load) costs at least 75 round trips of stall plus a full
+window of retransmission. Recommendation: retransmit on the third
+duplicate ACK; restart the timer only when the ack number advances; and
+derive the timeout from a measured RTT (RFC 6298) or at least make
+`init-timeout` proportionate to link speed.
+
+## 12. Draining the receive buffer never announces the reopened window
+
+`extra/rp_common/net/net_ipv4.fs`, `retire-rx-data` (1743-1749),
+`endpoint-done` (4194-4203), `in-packets-window@` (515-526).
+
+The advertised window is the free space in the endpoint's in-buffer at
+the moment an ACK happens to be sent — on data arrival (3263-3274) or on
+the refresh timer. When the reading task consumes data (`endpoint-done`
+-> `retire-rx-data` -> `clear-in-packets`), the window reopens silently:
+no ACK carries the new window until the peer sends another segment, which
+it can only size against the old, smaller window, or until the 100-800 ms
+refresh ACK. The sequence under load is: each arriving segment is ACKed
+with a window shrunk by everything not yet read; the reader then drains
+the whole buffer and tells nobody. The peer's usable window is therefore
+always one reader-wakeup stale, which caps in-flight data below the
+configured window and is consistent with doubling
+`max-endpoint-in-size` measuring +23% rather than +100%, with the
+effective round trip growing with the window (13.8 ms at 3000, 22.4 ms at
+6000, MEASUREMENTS.md). If the window ever closes fully, reopening waits
+on the refresh timer or a peer probe. RFC 1122 §4.2.3.3 expects a window
+update when the window opens by a maximum segment or half the buffer.
+
+Recommendation: from `endpoint-done`/`retire-rx-data`, when the window
+has grown by at least one MSS (or half the buffer) since last advertised,
+send a bare ACK with the current window.
+
+## 13. A RST is honoured with no sequence validation
+
+`extra/rp_common/net/net_ipv4.fs`, `process-ipv4-rst-packet` (3437-3453).
+
+Any segment with RST (or RST+ACK) whose four-tuple matches a connection
+moves it to TCP_CLOSED outright; the sequence number is never compared to
+the receive window. RFC 9293 §3.5.3 / RFC 5961 §3 require a RST to be
+in-window (ideally exactly RCV.NXT) before it is acted on. As it stands
+a blind third party that guesses the four-tuple kills the connection, and
+— locally relevant — the peer RSTs that zeptoIP's own time-wait ACKs
+provoke (item 4) carry sequence numbers from a dead connection: if the
+four-tuple is reused within the 2.5 s time-wait lifetime, such a stale
+RST tears down the new connection.
+
+Recommendation: drop a RST whose sequence number is outside the receive
+window; RFC 5961's challenge ACK for in-window-but-not-exact is optional.
+
+## 14. A retransmitted SYN changes its source port and sequence number
+
+`extra/rp_common/net/net_ipv4.fs`, `refresh-interface` TCP_SYN_SENT arm
+(5200-5212), `reset-endpoint-local-port` (1734-1741).
+
+When the SYN_SENT refresh fires (1 s, doubling), the endpoint picks a new
+ephemeral local port and a new initial sequence number, then sends what
+is in effect a different connection attempt. A SYN-ACK to the earlier
+SYN, delayed past one refresh, matches nothing (the port is gone) and is
+answered with a RST, so a handshake whose first SYN or SYN-ACK is merely
+slow — not lost — can never complete; it only succeeds when a full
+exchange fits inside one refresh interval. RFC 9293 retransmits the same
+SYN from the same port with the same ISS.
+
+Recommendation: retransmit the SYN unchanged; reset the port only when
+the attempt is abandoned.
+
+## 15. Received TCP segments are not checksum-verified
+
+`extra/rp_common/net/net_ipv4.fs`, `process-ipv4-tcp-packet`
+(2938-2960).
+
+Dispatch goes straight from the flags; `compute-tcp-checksum` is called
+only on the send paths (3104, 3135, 4544). A corrupted segment that
+survives the link CRC is accepted into the stream. RFC 9293 §3.10.7
+requires validation. The cost on this class of hardware is real (~70 us
+per full segment, in the frame process), which may be the reason; if it
+stays omitted it should at least be a documented, deliberate choice, or a
+config flag.
+
+## 16. The window gates whether a packet may be sent but not its size
+
+`extra/rp_common/net/net_ipv4.fs`, `send-packet?` (296-305),
+`next-packet-size@` (255-265).
+
+`send-packet?` admits a new packet while in-flight < window;
+`next-packet-size@` then sizes it against the whole window rather than
+`window - in-flight`. With window 6000 and 5900 in flight, a further
+full-MSS segment goes out, 1360 bytes past the advertised window (and
+`small-send-bytes max` can push 16 bytes into a window of 1-15). RFC 9293
+§3.8: a sender must not send beyond the window; a strict peer discards
+the excess, which then waits out item 11's timeout. Recommendation: cap
+the segment at `out-packet-window @ ` minus the unacknowledged span.
+
+## Reviewed, nothing significant found
+
+- Interrupt level: zeptoIP runs nothing at interrupt level and never
+  masks interrupts; slocks spin-yield rather than disable (slock.fs
+  50-56). Lock hold times are the issue (item 9), not masking.
+- Timer handling: all timeouts compare `systick-counter` differences in
+  0.1 ms ticks; no wraparound or granularity errors found. The constants,
+  not the mechanism, are the problem (items 10, 11).
+- Multicore: the receive queue is single-producer/single-consumer under
+  separate slocks with offsets published after data (buffer_queue.fs
+  92-135); locks and semaphores are SMP-safe. No data race found. The
+  core-1 pinning of `frame-process` (frame_process.fs:197) is a latency
+  point only in combination with item 8's polling.
+- `ack-packets`, `add-in-tcp-packet` and the out-of-order insertion logic
+  were read against sequence wraparound; comparisons are consistently
+  difference-based and wrap-safe.

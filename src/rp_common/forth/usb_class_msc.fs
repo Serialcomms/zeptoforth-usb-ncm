@@ -100,6 +100,12 @@ begin-module usb-class-msc
   variable msc-faults
   variable msc-last-fault
 
+  \ SYNCHRONIZE CACHE commands received, for inspection from the console:
+  \ whether a host's eject flushed the block cache to flash, or only the
+  \ settle timer stood between a reboot and losing the write-back, is a
+  \ question this answers from the bench
+  variable msc-syncs
+
   \ Whether the transport has stalled on an invalid command block wrapper.
   \ This latches: the bulk-only transport requires both bulk endpoints to
   \ stay stalled until the host asks for a reset, because an invalid
@@ -526,6 +532,7 @@ begin-module usb-class-msc
 
       SCSI_CMD_SYNCHRONIZE_CACHE_10 of                \ SYNCHRONIZE CACHE
         SCSI_CMD_SYNCHRONIZE_CACHE_10 response-cmd !
+        1 msc-syncs +!
         blks if blks flush-blocks then
         SCSI-response
       endof
@@ -814,6 +821,7 @@ begin-module usb-class-msc
     false medium-changed? !
     0 msc-faults !
     0 msc-last-fault !
+    0 msc-syncs !
     reset-msc-transport
     EP4-task-init
   ;

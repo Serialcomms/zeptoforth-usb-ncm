@@ -1008,8 +1008,11 @@ begin-module usb-core
       USB_DT_DEVICE of usb-send-device-descriptor endof
       USB_DT_CONFIG of usb-send-config-descriptor endof
       USB_DT_STRING of usb-send-string-descriptor endof
-      \ for Linux hosts if device used on high-speed port
-      USB_DT_QUALIFIER of usb-send-device-descriptor endof
+      \ A device qualifier request falls through to the stall below on
+      \ purpose: a full-speed-only device must answer it with a request
+      \ error (USB 2.0 9.6.2), which is how the host learns there is no
+      \ other speed to ask about.  Hosts probing through a high-speed hub
+      \ expect that stall from a full-speed device and carry on.
       usb-stall-ep0-respond-to-host
     endcase
   ;

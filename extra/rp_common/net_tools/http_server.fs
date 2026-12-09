@@ -126,6 +126,11 @@ begin-module net-http
     \ Timed out connection close delay
     1000 constant timed-out-close-delay
 
+    \ The count of requests abandoned because handling them raised an
+    \ exception, and the latest such exception
+    variable http-abandoned-count
+    variable http-abandoned-exception
+
     \ Our server count
     net-config::max-endpoints 1- 1 max constant http-server-count
 
@@ -660,8 +665,22 @@ begin-module net-http
               state TCP_ESTABLISHED = state TCP_CLOSE_WAIT = or if
                 state TCP_CLOSE_WAIT = if true self closing? ! then
                 0 self endpoint-rx-offset !
-                self recv-data
-                self handle-input
+                \ An exception raised while handling a request costs that
+                \ connection, not this task.  The task runs under the
+                \ request's deadline here, so a connection the far end has
+                \ abandoned raises x-timed-out from a wait in the receive
+                \ or send path, and nothing outside this loop would catch
+                \ it.
+                self [: dup recv-data handle-input ;] try
+                ?dup if
+                  nip
+                  http-abandoned-exception !
+                  1 http-abandoned-count +!
+                  timed-out-close-delay timeout !
+                  endpoint self http-interface @ ['] close-tcp-endpoint try
+                  if 2drop then
+                  self init-http-state
+                then
               else
                 endpoint self http-interface @ endpoint-done
                 state TCP_CLOSED = if self close-http then
@@ -671,7 +690,7 @@ begin-module net-http
                 2drop drop
                 timed-out-close-delay timeout !
                 endpoint self http-interface @ ['] close-tcp-endpoint try
-                dup ['] x-timed-out = if 2drop 0 then
+                dup ['] x-timed-out = if 2drop drop 0 then
                 ?raise
                 self init-http-state
               else
@@ -910,6 +929,8 @@ begin-module net-http
 
     \ Initialize our HTTP servers
     : init-http-servers { port intf -- }
+      0 http-abandoned-count !
+      0 http-abandoned-exception !
       http-server-count 0 ?do
         port intf
         <http-server> http-servers <http-server> class-size i * + init-object
@@ -974,6 +995,13 @@ begin-module net-http
 
   \ Serve an OK destination
   : http-ok. ( D: content-type -- ) current-http-server dyn@ serve-ok ;
+
+  \ Display how many requests were abandoned on an exception, and the
+  \ latest exception's message
+  : http-abandoned. ( -- )
+    cr ." requests abandoned: " http-abandoned-count @ .
+    http-abandoned-exception @ ?dup if cr ." latest exception:   " execute then
+  ;
 
   \ URL-decode a string
   : url-decode { addr bytes dest-addr dest-bytes -- dest-addr' bytes' valid? }

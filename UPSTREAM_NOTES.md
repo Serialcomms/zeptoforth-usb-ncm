@@ -867,3 +867,30 @@ tree. Each panic was `handle-panic` from the guard check in
 
 The 256-byte data stack is itself close to its limit: 228 to 232 bytes
 were in use in the send path at the moment of two of the panics.
+
+## 21. http_server.fs: an exception while handling a request ends the task
+
+`extra/rp_common/net_tools/http_server.fs`, `http-main`. Each HTTP task is
+spawned directly on `http-main`, and inside its loop only
+`wait-ready-endpoint` runs under `try`. `recv-data` and `handle-input`
+follow it unprotected, while the task's timeout is still the request's
+deadline (`close-delay` from the request's start). An exception raised
+there, such as `x-timed-out` from a wait on a connection the far end has
+abandoned, leaves the loop and ends the task. Nothing restarts it, so
+each such connection removes one server task for good; with three tasks,
+three abandoned connections leave the port answering every SYN with RST.
+
+Observed with a browser: refreshing a page a few times while it was
+loading left one of three HTTP tasks in `dump-tasks`, and every later
+connection was refused. One request per connection from `curl` did not
+provoke it.
+
+Changed here so that an exception from handling a request closes that
+connection and returns the task to listening, with a count and the
+latest exception kept for `net-http::http-abandoned.`.
+
+In the same loop, the recovery after a timed-out `wait-ready-endpoint`
+calls `['] close-tcp-endpoint try` with two operands and, when that also
+times out, removes the exception and one operand with `2drop 0`, leaving
+one cell on the task's data stack each time. The matching code four
+lines above uses `2drop drop`.

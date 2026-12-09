@@ -293,8 +293,31 @@ begin-module net-http-files
     s" application/octet-stream"
   ;
 
+  \ How long, in seconds, a browser may reuse a served file without
+  \ fetching it again; zero sends no caching header.  A site's pages share
+  \ their stylesheets and scripts, so without this every page fetches all
+  \ of them again.  Nothing here lets a browser ask whether a file has
+  \ changed, so a replaced file is not seen until this time has passed or
+  \ the browser is made to reload: keep it short while a site is being
+  \ edited.
+  600 value file-cache-seconds
+
+  \ Where the digits of file-cache-seconds are formatted.  Shared, as the
+  \ rest of this module's buffers are, under files-lock.
+  12 buffer: cache-seconds-buf
+
+  \ Write the status line and header fields for a served file
+  : serve-file-header ( D: content-type -- )
+    http-protocol. ." 200 OK" cr
+    file-cache-seconds if
+      ." Cache-Control: max-age="
+      cache-seconds-buf file-cache-seconds format-unsigned type cr
+    then
+    http-header-fields.
+  ;
+
   : serve-file ( file -- )
-    path-buf path-buf-bytes content-type-for http-ok.
+    path-buf path-buf-bytes content-type-for serve-file-header
     http-method@ method-head = if drop exit then
     [: { file }
       begin

@@ -28,7 +28,7 @@ net-http import
 ```
 
 `start-server` spawns `net-config::max-endpoints 1- 1 max` tasks, which is
-three, each holding its own listening endpoint. That is also the limit on
+seven, each holding its own listening endpoint. That is also the limit on
 concurrent connections.
 
 ## A handler
@@ -261,6 +261,26 @@ everything else together — `index.html`, `genindex.html`, `_static/`,
 and `search.html` costs only the search page, which is client-side and
 would otherwise work.
 
+### Directories and caching
+
+A request for a directory is answered with that directory's `index.html`
+where it has one, and with a generated listing where it does not, so the
+site's front page is at `http://<address>/`.
+
+Files are served with `Cache-Control: max-age=` set from
+`file-cache-seconds`, 600 at load. The tree's pages share their
+stylesheets and scripts, and without the header a browser fetches all of
+them again for every page. The server sends nothing a browser could use
+to ask whether a file has changed, so after replacing files over mass
+storage either force a reload in the browser or shorten the time first;
+zero sends no header:
+
+```
+0 to net-http-files::file-cache-seconds
+```
+
+Generated listings carry no caching header.
+
 ### Long file names
 
 `index.html` has a four-character extension and so cannot be an 8.3 name at
@@ -332,23 +352,26 @@ recover; it is still wrong.
 
 ## Limits worth knowing
 
-Three concurrent connections, as above. A fourth is not queued: with all
-three endpoints in `TCP_ESTABLISHED` there is nothing in `TCP_LISTEN`, so
+Seven concurrent connections, as above. An eighth is not queued: with all
+seven endpoints in `TCP_ESTABLISHED` there is nothing in `TCP_LISTEN`, so
 the SYN is answered by `send-ipv4-rst-for-packet` — and by the defect in
 `UPSTREAM_NOTES.md` that RST is discarded by the client, which sees a
-connection timeout rather than a refusal. A browser issuing several
-parallel requests can reach this on its own.
+connection timeout rather than a refusal. A browser opens up to six
+connections to one host as soon as it has a page's HTML, and does not
+retry a stylesheet or script whose connection failed: with
+`max-endpoints` at four, and so three server tasks, pages rendered
+without their stylesheets, which is why it is eight.
 
-Of the four endpoints `net-config::max-endpoints` allows, the server takes
-three, leaving one for everything else on the interface — a DNS lookup or
+Of the eight endpoints `net-config::max-endpoints` allows, the server takes
+seven, leaving one for everything else on the interface — a DNS lookup or
 an outgoing connection from your own code shares that one.
 
-An endpoint left in `TCP_SYN_RECEIVED` is never reaped, so three peers that
+An endpoint left in `TCP_SYN_RECEIVED` is never reaped, so seven peers that
 send a SYN and never complete the handshake will leave nothing listening
 until a reboot, and with the RST defect described in `UPSTREAM_NOTES.md`
 the port will not even report itself closed. `usb-ncm-probe::dump-endpoints`
 from `net_tools/usb_ncm_endpoint_probe.fs` shows the state of each endpoint;
-three at `state 1 port 80` is healthy.
+seven at `state 1 port 80` is healthy.
 
 `http-buffer-size` bounds the request headers the server will accept, and
 `uri-buffer-size` the URI; both are in `http_server.fs`. A request past

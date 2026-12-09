@@ -109,16 +109,11 @@ begin-module net-http
     \ acknowledgements makes each one cost far more than the link's own
     \ round trip time.
     \
-    \ This is a member, so the cost is per server task: at 4096 and three
-    \ tasks it is 12 KiB.  Raising it further buys less each time, the
+    \ This is a member, so the cost is per server task: at 4096 and seven
+    \ tasks it is 28 KiB.  Raising it further buys less each time, the
     \ round trips falling as the reciprocal, and the gain stops once the
     \ host's window rather than the waiting is what limits the sender.
-    \
-    \ Held at 2048 to fund larger task stacks below: serving a directory
-    \ tree with long-filename entries overflowed the original 512-byte
-    \ data stack, trampling the neighbouring task structure and taking
-    \ the scheduler down in save-task-state.
-    2048 constant out-buffer-size
+    4096 constant out-buffer-size
 
     \ Close delay in ticks
     50000 constant close-delay
@@ -138,8 +133,8 @@ begin-module net-http
     1024 constant http-task-dict-size
 
     \ HTTP task stack size
-    \ Sized for fat32 directory walks over long-filename entries; 512
-    \ was not enough for a 70-entry directory listing.
+    \ 472 bytes were seen in use serving a documentation tree, which
+    \ left little of the original 512.
     1024 constant http-task-stack-size
 
     \ HTTP task rstack size

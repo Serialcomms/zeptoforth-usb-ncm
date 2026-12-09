@@ -83,6 +83,28 @@ from a UART console, where the board should stay up to be watched.
 `usb-orderly-detach`, then `reboot`. The way to apply a class selection
 change.
 
+##### `usb-irq-priority`
+( -- priority )
+
+The priority the USB interrupt is given when the hardware is started,
+`$80`. Lower values are higher priorities. SysTick and the other
+peripheral drivers are at `$00` and PendSV, the context switch, is at
+`$FF`, so the USB handler can be interrupted by the system tick and
+itself interrupts task code. The handler drains every completed
+transfer before returning and can outlast the 100 microsecond tick; at
+SysTick's own priority it would hold the tick off for that long.
+
+To try another level without rebuilding, set it from the console on
+core 0; it lasts until reboot:
+
+```
+$40 usb-constants::usbctrl-irq interrupt::NVIC_IPR_IP!
+usb-constants::usbctrl-irq interrupt::NVIC_IPR_IP@ .
+```
+
+`$40`, `$80` and `$C0` are levels both the RP2040 and the RP2350
+implement.
+
 ##### `usb-detach-settle-ms`
 ( -- addr )
 

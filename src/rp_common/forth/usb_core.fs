@@ -1421,6 +1421,15 @@ begin-module usb-core
     ;] reboot-hook !
   ;
 
+  \ The USB interrupt's priority.  Below SysTick, which is at $00: the
+  \ handler drains every completed transfer before it returns and can run
+  \ for longer than the 100 microsecond tick, and an interrupt at SysTick's
+  \ own priority holds the tick off until it finishes.  Above PendSV, at
+  \ $FF, so that task code and the context switch do not delay packet
+  \ handling.  $80 is a level both chips implement: the RP2350 keeps the
+  \ top four bits of the byte and the RP2040 the top two.
+  $80 constant usb-irq-priority
+
   \ Bring up the USB hardware and enable its interrupt
   : start-usb-hardware ( -- )
     ['] usb-irq-handler usbctrl-vector vector!
@@ -1431,6 +1440,7 @@ begin-module usb-core
     \ Clear bit to remove isolation
     [ rp2350? ] [if] USB_MAIN_CTRL_PHY_ISOLATE USB_MAIN_CONTROL bic! [then]
     USB_MAIN_CTRL_CONTROLLER_EN           USB_MAIN_CONTROL bis!
+    usb-irq-priority usbctrl-irq NVIC_IPR_IP!
     usbctrl-irq NVIC_ISER_SETENA!
   ;
 

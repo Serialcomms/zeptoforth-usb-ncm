@@ -244,12 +244,31 @@ begin-module lock
   \ Attempted to unlock a lock not owned by the current task
   : x-not-currently-owned ( -- ) ." lock not owned by current task" cr ;
 
+  \ Diagnostic record of the last failed release-lock ownership check.
+  \ Stored rather than printed because the check fails inside the lock's
+  \ slock, where console output could block.
+  variable released-unowned-lock
+  variable released-unowned-holder
+  variable released-unowned-releaser
+
+  \ Display the last failed release-lock ownership check
+  : lock-release-diag ( -- )
+    cr ." lock:     " released-unowned-lock @ h.8
+    cr ." holder:   " released-unowned-holder @ h.8
+    cr ." releaser: " released-unowned-releaser @ h.8 cr
+  ;
+
   commit-flash
-  
+
   \ Unlock a lock
   : release-lock ( lock -- )
     [: { lock }
-      lock lock-holder-task @ current-task = averts x-not-currently-owned
+      lock lock-holder-task @ current-task <> if
+        lock released-unowned-lock !
+        lock lock-holder-task @ released-unowned-holder !
+        current-task released-unowned-releaser !
+        ['] x-not-currently-owned ?raise
+      then
       lock lock-nest-level @ 0= if
         lock lock-first-wait @ ?dup if { wait }
           wait lock-wait-task @ { task }

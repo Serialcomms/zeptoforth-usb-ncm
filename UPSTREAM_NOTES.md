@@ -775,3 +775,46 @@ case for the fixed root directory region; FAT12 adds packed entries
 straddling sector boundaries. Noted as an observation rather than a
 request: the board-side formatter is the better answer for board-owned
 media, and external media are where width support would earn its keep.
+
+## 19. claim-lock's timeout path corrupts lock ownership
+
+`src/common/forth/lock.fs`, `claim-lock`, the `check-timeout` branch a
+waiter runs when its `with-timeout` deadline passes while it is blocked.
+Both of its arms are wrong, and each ends in a `release-lock` failing
+`x-not-currently-owned` while the lock's bookkeeping is damaged:
+
+- Still queued (the lock was never granted): the code runs
+  `current-task lock next-lock-hold` before raising `x-timed-out`, which
+  writes the timing-out waiter into `lock-holder-task` while another task
+  genuinely holds the lock, and registers the lock on the waiter's
+  held-locks chain. The real holder's eventual `release-lock` then fails
+  the ownership check. The embedded `restore-priority` also walks the
+  waiter's held-locks chain for a lock that was never on it.
+
+- Already granted (release-lock handed this task the lock in the same
+  window the timeout expired): the code gives the lock away to the next
+  waiter and returns normally. The caller proceeds into its critical
+  section unlocked — mutual exclusion is broken outright, with whatever
+  concurrent-mutation damage the section was guarding against — and its
+  own `release-lock` then fails the ownership check.
+
+Neither arm needs the lock to be contended in any unusual way: any claim
+that times out takes the first arm, and any grant that races a timeout
+takes the second. Under a workload where hold times approach waiters'
+timeouts (see item 9, which holds the endpoint lock across queue waits)
+this fires routinely. Observed here as repeatable crashes of the zeptoIP
+send path under concurrent HTTP load: a panic with the
+`x-not-currently-owned` message out of `with-timeout`/`with-lock`/
+`claim-lock` frames, and, before the mechanism was found, an unexplained
+scheduler hard fault consistent with the unlocked critical section.
+
+The fix applied here: the still-queued arm removes the wait, restores
+only the waiter's own priority (undoing `set-wait-priority`'s boost,
+recomputed from its held-locks chain where it has one), restores
+`ram-here`, and raises; the already-granted arm keeps the lock and
+returns success, since `release-lock` has already registered the hold
+completely and consistently — a blocking word inside the critical
+section still observes the expired timeout, so the deadline is not
+silently extended. An alternative for the second arm is to hand the lock
+on and raise `x-timed-out`; what matters is that it must not both
+forfeit the lock and report success.

@@ -116,6 +116,12 @@ begin-module frame-process
   end-class
 
   \ Implement the frame processor class
+  \ Diagnostic: the frame-process task's data stack depth, in cells, at
+  \ the top of its loop, and the greatest seen.  A task on the other core
+  \ cannot have its depth read by dump-tasks, so the task reports it.
+  variable frame-process-depth
+  variable frame-process-max-depth
+
   <frame-process> begin-implement
 
     \ Constructor
@@ -166,6 +172,8 @@ begin-module frame-process
     :noname { self -- }
       self 1 [: { self }
         begin
+          depth dup frame-process-depth !
+          frame-process-max-depth @ max frame-process-max-depth !
           self [: { self }
             refresh-interval task::timeout !
             self in-frame-interface @ get-rx-frame { frame-addr frame-bytes }

@@ -142,9 +142,10 @@ documentation — 101 HTML files, 8 scripts, 4 stylesheets, 5 images, nested
 three deep — and exercises mass storage, FAT32 and the file server with
 real content rather than one generated page.
 
-It is not a way to serve the documentation as a browsable site: 41 of those
-names are too long for 8.3, and `fat32.fs` resolves 8.3 only. See **Long
-file names do not resolve** below before expecting links to work.
+41 of those names do not fit 8.3, so serving it as a browsable site needs
+long file names, which `fat32.fs` now reads and the server resolves. See
+**Long file names** below for how, and for the one restriction that
+remains.
 
 Served from the board's own flash, through `block.fs` and FAT32. The build
 has all three USB classes, so the block store the file server reads is the
@@ -231,7 +232,7 @@ usb-ncm-files::start-file-server
 ```
 
 Then `http://<address>/` gives a directory listing, and files are reachable
-by their 8.3 names — see below.
+by their long names or their 8.3 aliases — see **Long file names** below.
 
 ### How much fits
 
@@ -260,35 +261,40 @@ everything else together — `index.html`, `genindex.html`, `_static/`,
 and `search.html` costs only the search page, which is client-side and
 would otherwise work.
 
-### Long file names do not resolve
-
-`fat32.fs` reads 8.3 names only, so the documentation tree cannot be
-browsed as a site. Every file is reachable, but by its short alias:
-
-```
-curl http://<address>/INDEX~1.HTM      \ works
-curl http://<address>/index.html       \ 404
-```
+### Long file names
 
 `index.html` has a four-character extension and so cannot be an 8.3 name at
 all; the host stores it as a long name with `INDEX~1.HTM` as the alias, and
-every `.html` file is in the same position. Directory listings are
-self-consistent, since they emit the short names and link to them, so the
-tree can be walked by hand. The site's own references — `index.html`,
-`_static/basic.css`, `searchindex.js` — all miss.
+every `.html` file is in the same position. Serving the tree therefore
+needs the reader to understand LFN entries, and it now does, in two layers:
 
-The long names are genuinely on the disk: the host writes proper LFN entry
-chains and reads them back, so nothing is wrong with the filesystem and no
-re-copying would be needed if the reader gained support. The gap is in the
-reader. `file-name@` returns `short-file-name` and `short-file-ext`, there
-is no long-name accessor on an entry, and the LFN words in `fat32.fs`
-(`entry-lfn?`, `entry-lfn-end?`, `remove-lfn`) appear only in the deletion
-paths, clearing orphaned LFN entries when a file is removed. `open-file`
-validates characters and then compares upcased against the short name.
+- `fat32.fs`: a long name is not held in the entry it belongs to but in the
+  entries immediately before it, in reverse order, which is why reading
+  forward one entry at a time never saw it. `read-dir` now collects those
+  entries as it skips them and settles the chain against the short entry
+  that terminates it, checking the sequence runs down to one and that the
+  checksum the chain carries matches the short name. A new method
+  `dir-long-name@` returns the result, or zero bytes where an entry has
+  none. This is additive — `file-name@`, `open-file` and path resolution
+  are unchanged and still speak 8.3.
 
-So this tree exercises mass storage, FAT32 and the file server, and is not
-a way to serve the documentation. For a site whose links work, keep every
-name within 8.3.
+- `http_server_files.fs`: when the leaf of a request path is not a
+  plausible short name, `resolve-leaf-name` scans the parent directory
+  comparing the request against each entry's long name, case-insensitively,
+  and substitutes the entry's 8.3 alias on a match — which `open-file` and
+  `open-dir` then accept as before. Directory listings emit the long name
+  where an entry has one, so the name shown is the name linked.
+
+```
+curl http://<address>/index.html       \ resolves to INDEX~1.HTM, serves
+curl http://<address>/INDEX~1.HTM      \ the alias still works too
+```
+
+The restriction that remains: only the leaf resolves. The directories on
+the way to it go through `fat32.fs` path resolution, which is 8.3 only, so
+every directory name must fit 8.3. The documentation tree's all do —
+`words`, `_static`, `extra`, `other` — which is why it browses whole; a
+tree with a long directory name would 404 below that directory.
 
 ### One change this needed
 
@@ -300,9 +306,9 @@ back to `application/octet-stream`. The comparison is case-insensitive,
 which matters here because the filesystem upcases names: `.HTM` has to
 match `htm`.
 
-`max-file-name-len` is also now 64 rather than 12. That only widens the
-buffer the directory lister reads into, and since the names it receives are
-8.3 regardless, it changes nothing until the reader understands long names.
+`max-file-name-len` is also now 64 rather than 12, widening the buffer the
+directory lister reads into — which matters now that the names it receives
+can be long ones.
 
 ### Watch for
 
@@ -359,10 +365,10 @@ addressing.
 
 The file server, on a 16 MiB board with all three USB classes: the host
 formatted and populated the block store over mass storage, the board read
-the filesystem back, directory listings served, and a file fetched by its
-8.3 name. That is mass storage, FAT32, NCM and HTTP working together, and
-the first exercise of the three-class descriptor set. Long names do not
-resolve, as above.
+the filesystem back, directory listings served, and files fetched by both
+their 8.3 and long names. That is mass storage, FAT32, NCM and HTTP working
+together, and the first exercise of the three-class descriptor set. The
+full documentation tree has since been served as a browsable site.
 
 The handlers shown earlier are illustrative and have not been run on
 hardware. The console handlers have not been exercised over NCM at all,

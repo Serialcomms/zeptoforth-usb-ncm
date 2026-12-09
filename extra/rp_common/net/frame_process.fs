@@ -194,7 +194,10 @@ begin-module frame-process
           then
           ?raise
         again
-      ;] 1024 256 1536 1 spawn-on-core
+      \ Data stack 1024 rather than 256: the refresh and send path was
+      \ seen with 228 to 232 bytes in use, and the data stack overflows
+      \ downwards into this task's own task structure.
+      ;] 1024 1024 2048 1 spawn-on-core
       c" frame-process" over task-name!
       run
     ; define run-frame-process

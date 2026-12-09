@@ -122,6 +122,24 @@ begin-module frame-process
   variable frame-process-depth
   variable frame-process-max-depth
 
+  \ Diagnostic: cells left on the data stack by frame handling and by
+  \ refresh, each summed over all calls, with the count of frames that
+  \ left any and the first 64 bytes of the latest such frame.
+  variable frame-leak-cells
+  variable frame-leak-count
+  variable refresh-leak-cells
+  variable leak-probe-depth
+  64 buffer: leak-frame
+
+  \ Display the leak diagnostics
+  : frame-leak-diag ( -- )
+    cr ." depth now/max:  " frame-process-depth @ . frame-process-max-depth @ .
+    cr ." frame cells:    " frame-leak-cells @ .
+    cr ." frames leaking: " frame-leak-count @ .
+    cr ." refresh cells:  " refresh-leak-cells @ .
+    cr ." latest leaking frame:" leak-frame 64 dump
+  ;
+
   <frame-process> begin-implement
 
     \ Constructor
@@ -187,8 +205,16 @@ begin-module frame-process
                   debug-hook execute
                 [then]
                 
+                depth leak-probe-depth !
                 frame-addr frame-bytes self process-frame
+                depth leak-probe-depth @ - ?dup if
+                  frame-leak-cells +!
+                  1 frame-leak-count +!
+                  frame-addr leak-frame 64 move
+                then
+                depth leak-probe-depth !
                 self process-refresh
+                depth leak-probe-depth @ - refresh-leak-cells +!
               then
             ;] try
             self in-frame-interface @ retire-rx-frame
@@ -197,7 +223,9 @@ begin-module frame-process
           dup ['] task::x-timed-out = if
             2drop
             no-timeout task::timeout !
+            depth leak-probe-depth !
             self process-refresh
+            depth leak-probe-depth @ - refresh-leak-cells +!
             0
           then
           ?raise

@@ -5360,5 +5360,19 @@ begin-module net-ipv4
     ; define send-arp-response
     
   end-implement
+
+  \ Diagnostic: display the state of every endpoint of an IPv4 interface.
+  \ Reads the fields directly and takes no lock, so it can be used from
+  \ the console while tasks are blocked on the endpoints.
+  : endpoints. { intf -- }
+    max-endpoints 0 ?do
+      intf intf-endpoints <ipv4-endpoint> class-size i * + { endpoint }
+      cr ." endpoint " i .
+      ." state word " endpoint endpoint-state @ h.8
+      ."  tcp state " endpoint endpoint-tcp-state@ .
+      ." local port " endpoint endpoint-local-port @ .
+      ." remote port " endpoint endpoint-remote-port @ .
+    loop
+  ;
   
 end-module

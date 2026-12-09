@@ -189,6 +189,10 @@ begin-module frame-process
     \ Run frame processor
     :noname { self -- }
       self 1 [: { self }
+        0 frame-process-max-depth !
+        0 frame-leak-cells !
+        0 frame-leak-count !
+        0 refresh-leak-cells !
         begin
           depth dup frame-process-depth !
           frame-process-max-depth @ max frame-process-max-depth !

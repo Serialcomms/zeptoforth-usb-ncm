@@ -818,3 +818,44 @@ section still observes the expired timeout, so the deadline is not
 silently extended. An alternative for the second arm is to hand the lock
 on and raise `x-timed-out`; what matters is that it must not both
 forfeit the lock and report success.
+
+## 20. IPv4 TCP: three data stack imbalances in the frame-process path
+
+All three are in `extra/rp_common/net/net_ipv4.fs` on upstream master and
+run on the frame-process task, whose data stack is 256 bytes
+(`frame_process.fs`, `1024 256 1536 1 spawn-on-core`). The depth that
+accumulates there is never recovered: the task's loop restarts each pass
+from wherever the last one left the stack. A task's data stack sits
+directly above its task structure, so once it fills, the next push
+overwrites the structure from its end guard downwards and `switch-tasks`
+calls `handle-panic`.
+
+- `time-wait!` (line 2187): `true self time-wait-active?` has no `!`. It
+  leaves two cells, the flag and the field address, each time a
+  connection is entered into the time-wait list, and the record is never
+  marked active, so `match-time-wait` can never match. `net_ipv6.fs` line
+  2282 has the store.
+
+- `process-ipv4-syn-packet` (line 2996): passes
+  `src-addr addr bytes endpoint self`, five cells, to `send-ipv4-syn-ack`,
+  which takes `{ src-addr dest-addr addr bytes endpoint self }`, six. One
+  cell below is consumed for each accepted SYN. `net_ipv6.fs` passes both
+  addresses.
+
+- `process-ipv4-ack-packet` (line 3212): the default branch of the state
+  `case` is `drop 2drop 2drop`, which drops the selector itself, and
+  `endcase` then drops one further cell. The FIN+ACK dispatcher's default
+  is `>r 2drop 2drop r>`, which is balanced. `net_ipv6.fs` line 3849 has
+  the same `drop 2drop 2drop`.
+
+Measured with a depth probe in the frame-process loop while an HTTP
+server on the board answered one request per connection: two frames per
+connection changed the depth, the accepted SYN and the closing FIN+ACK,
+for a net gain of one cell per connection, and no change while idle. With
+the 256-byte stack the board panicked after a few page loads; with a
+1024-byte stack, after roughly one recursive fetch of a documentation
+tree. Each panic was `handle-panic` from the guard check in
+`switch-tasks`, in PendSV, with the frame-process task current.
+
+The 256-byte data stack is itself close to its limit: 228 to 232 bytes
+were in use in the send path at the moment of two of the panics.

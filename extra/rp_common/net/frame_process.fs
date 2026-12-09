@@ -137,7 +137,7 @@ begin-module frame-process
     cr ." frame cells:    " frame-leak-cells @ .
     cr ." frames leaking: " frame-leak-count @ .
     cr ." refresh cells:  " refresh-leak-cells @ .
-    cr ." latest leaking frame:" leak-frame 64 dump
+    cr ." latest leaking frame:" leak-frame dup 64 + dump
   ;
 
   <frame-process> begin-implement

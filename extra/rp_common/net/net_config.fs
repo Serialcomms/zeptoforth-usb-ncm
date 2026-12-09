@@ -70,7 +70,15 @@ begin-module net-config
   fragment-buf-size 8 align 8 / constant max-fragment-units
 
   \ Maximum endpoint count
-  4 constant max-endpoints
+  \
+  \ The HTTP server runs one task per endpoint but one, so this also sets
+  \ how many connections it can hold at once.  A browser opens up to six
+  \ to one host as soon as it has a page's HTML, and a SYN that finds no
+  \ endpoint listening is answered with RST, which a browser does not
+  \ retry for a stylesheet or a script.  Eight gives seven servers.  Each
+  \ endpoint costs max-endpoint-in-size of RAM, each server its stacks and
+  \ buffers.
+  8 constant max-endpoints
 
   \ Maximum number of addresses to map
   16 constant max-addresses

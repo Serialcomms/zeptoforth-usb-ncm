@@ -2996,7 +2996,7 @@ begin-module net-ipv4
         { endpoint } src-addr dest-addr addr bytes endpoint self
         [: send-ipv4-syn-ack ;] endpoint with-endpoint
       else
-        src-addr addr bytes self send-ipv4-rst-for-syn-packet
+        drop src-addr addr bytes self send-ipv4-rst-for-syn-packet
       then
     ; define process-ipv4-syn-packet
 

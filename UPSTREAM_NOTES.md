@@ -819,9 +819,9 @@ silently extended. An alternative for the second arm is to hand the lock
 on and raise `x-timed-out`; what matters is that it must not both
 forfeit the lock and report success.
 
-## 20. IPv4 TCP: three data stack imbalances in the frame-process path
+## 20. IPv4 TCP: four data stack imbalances in the frame-process path
 
-All three are in `extra/rp_common/net/net_ipv4.fs` on upstream master and
+All four are in `extra/rp_common/net/net_ipv4.fs` on upstream master and
 run on the frame-process task, whose data stack is 256 bytes
 (`frame_process.fs`, `1024 256 1536 1 spawn-on-core`). The depth that
 accumulates there is never recovered: the task's loop restarts each pass
@@ -847,6 +847,14 @@ calls `handle-panic`.
   `endcase` then drops one further cell. The FIN+ACK dispatcher's default
   is `>r 2drop 2drop r>`, which is balanced. `net_ipv6.fs` line 3849 has
   the same `drop 2drop 2drop`.
+
+- `process-ipv4-syn-packet` again (line 2998): when
+  `find-listen-ipv4-endpoint` finds nothing it returns `0 false`, and the
+  `else` branch sends the RST without dropping the `0`. One cell is left
+  for every SYN that arrives with no endpoint listening. `net_ipv6.fs`
+  line 3552 drops it. A browser reaches this within one page load: it
+  opens more connections at once than a small server has listening
+  endpoints, so the surplus SYNs are refused.
 
 Measured with a depth probe in the frame-process loop while an HTTP
 server on the board answered one request per connection: two frames per

@@ -305,6 +305,23 @@ begin-module net-http-files
     ;] try if drop then
   ;
 
+  \ The file served for a directory that has one
+  : index-name ( -- addr bytes ) s" index.html" ;
+
+  \ Where the directory the path in path-buf names holds an index file,
+  \ append that file's name to the path and report having done so.  The
+  \ lookup runs under try because a directory without one must fall back
+  \ to its listing whatever the lookup raises.
+  : use-index? { dir -- used? }
+    path-buf-bytes index-name nip + path-buf-size > if false exit then
+    dir [: { dir } index-name dir resolve-leaf-name dir file? ;] try
+    if drop false exit then
+    not if false exit then
+    index-name path-buf path-buf-bytes + swap move
+    index-name nip +to path-buf-bytes
+    true
+  ;
+
   : strip-? { addr bytes -- addr bytes' }
     bytes 0 ?do addr i + c@ [char] ? = if addr i unloop exit then loop
     addr bytes
@@ -330,6 +347,11 @@ begin-module net-http-files
             ['] clone-dir files-fs with-open-dir-at-root-path
             [:
               path-buf path-buf-bytes find-parent-dir 2nip { D: leaf-name }
+              leaf-name nip 0= if
+                parent-dir use-index? if
+                  path-buf path-buf-bytes find-parent-dir 2nip to leaf-name
+                then
+              then
               leaf-name nip 0= if
                 parent-dir serve-dir
               else

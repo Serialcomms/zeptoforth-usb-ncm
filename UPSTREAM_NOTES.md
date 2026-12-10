@@ -1005,3 +1005,31 @@ Checked against upstream master 3feca158 (2026-12-08): `recv-data` and
 `handle-input` are still outside any `try`, `http_server.fs` lines 650
 and 651. Upstream's `max-endpoints` is 4, so the three tasks above are
 its default; here it is 8 and the server has seven.
+
+## 22. exception.fs: two saved hooks are never stored
+
+`src/common/forth/exception.fs`, `prepare-faulted-state`, added in
+b704e661. Lines 60 and 66 read
+
+```
+flush-console-hook @ saved-flush-console-hook
+error-flush-console-hook @ saved-error-flush-console-hook
+```
+
+with no `!`. Each fault leaves four cells on the stack, and
+`restore-hooks` then loads the two flush hooks from variables that were
+never written. The neighbouring lines all end in `!`. Found by
+inspection; not exercised.
+
+## 23. net_ipv6.fs: unterminated string in a debug block
+
+`extra/rp_common/net/net_ipv6.fs`, upstream line 6064, inside
+`[ debug? ] [if]`:
+
+```
+cr ." Non-matching DHCP transact ID's
+```
+
+has no closing quote, so with `debug?` true the string runs on to the
+next `"` and the definition does not compile as written. Harmless while
+`debug?` is false.

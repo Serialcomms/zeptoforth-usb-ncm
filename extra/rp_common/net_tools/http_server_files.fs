@@ -221,7 +221,7 @@ begin-module net-http-files
       ." 301 Moved Permanently" cr
       ." Location: " http-uri@ type ." /" cr
       ." Connection: close" cr cr
-      exit
+      drop exit
     then
     s" text/html" http-ok.
     http-method@ method-head = if drop exit then
@@ -345,6 +345,23 @@ begin-module net-http-files
     true
   ;
 
+  \ Serve a directory: its index file where it has one and the request
+  \ named the directory with its trailing slash, otherwise its listing or
+  \ the redirect that adds the slash
+  : serve-dir-or-index { dir -- }
+    path-buf path-buf-bytes + 1- c@ [char] / = if
+      dir use-index? if
+        index-name dir resolve-leaf-name leaf-file dir open-file
+        leaf-file ['] serve-file try
+        leaf-file close-file
+        leaf-file destroy
+        ?raise
+        exit
+      then
+    then
+    dir serve-dir
+  ;
+
   : strip-? { addr bytes -- addr bytes' }
     bytes 0 ?do addr i + c@ [char] ? = if addr i unloop exit then loop
     addr bytes
@@ -371,12 +388,7 @@ begin-module net-http-files
             [:
               path-buf path-buf-bytes find-parent-dir 2nip { D: leaf-name }
               leaf-name nip 0= if
-                parent-dir use-index? if
-                  path-buf path-buf-bytes find-parent-dir 2nip to leaf-name
-                then
-              then
-              leaf-name nip 0= if
-                parent-dir serve-dir
+                parent-dir serve-dir-or-index
               else
                 leaf-name parent-dir resolve-leaf-name to leaf-name
                 leaf-name parent-dir file? if
@@ -388,7 +400,7 @@ begin-module net-http-files
                 else
                   leaf-name parent-dir dir? if
                     leaf-name leaf-dir parent-dir open-dir
-                    leaf-dir ['] serve-dir try
+                    leaf-dir ['] serve-dir-or-index try
                     leaf-dir close-dir
                     leaf-dir destroy
                     ?raise

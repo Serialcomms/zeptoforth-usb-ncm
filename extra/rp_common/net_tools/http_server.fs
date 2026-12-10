@@ -126,6 +126,13 @@ begin-module net-http
     variable http-abandoned-count
     variable http-abandoned-exception
 
+    \ Zero the record at boot, so that it reads as empty before the
+    \ servers are started
+    : init-http-abandoned ( -- )
+      0 http-abandoned-count ! 0 http-abandoned-exception !
+    ;
+    initializer init-http-abandoned
+
     \ Our server count
     net-config::max-endpoints 1- 1 max constant http-server-count
 
@@ -221,7 +228,7 @@ begin-module net-http
         addr 1+ 2 [: hex parse-unsigned ;] try
         saved-base base !
         ?raise
-        not if addr bytes + 0 0 false false exit then
+        not if drop addr bytes + 0 0 false false exit then
         addr 3 + bytes 3 - rot true true
       else
         addr 1+ bytes 1- addr c@ dup [char] + = if drop bl then false true
@@ -669,14 +676,21 @@ begin-module net-http
                 \ An exception raised while handling a request costs that
                 \ connection, not this task.  The task runs under the
                 \ request's deadline here, so a connection the far end has
-                \ abandoned raises x-timed-out from a wait in the receive
-                \ or send path, and nothing outside this loop would catch
-                \ it.
+                \ abandoned raises x-timed-out from the wait for more of
+                \ the request or from closing, and nothing outside this
+                \ loop would catch it.
                 self [: dup recv-data handle-input ;] try
                 ?dup if
                   nip
                   http-abandoned-exception !
                   1 http-abandoned-count +!
+                  \ Received data not yet retired leaves the endpoint
+                  \ marked pending, and a pending endpoint is never
+                  \ queued as ready again
+                  self endpoint-rx-offset @ -1 <> if
+                    endpoint self http-interface @ ['] endpoint-done try
+                    if 2drop then
+                  then
                   timed-out-close-delay timeout !
                   endpoint self http-interface @ ['] close-tcp-endpoint try
                   if 2drop then

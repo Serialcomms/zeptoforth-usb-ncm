@@ -265,6 +265,7 @@ begin-module iperf-v02
       timeout @ to old-timeout
       connect-timeout timeout !
       endpoint intf ['] wait-ready-endpoint try to exception
+      exception if 2drop then
       old-timeout timeout !
       exception ?dup if
         dup ['] x-timed-out = if drop true else ?raise false then

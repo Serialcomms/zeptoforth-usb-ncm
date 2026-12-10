@@ -132,6 +132,7 @@ begin-module usb-ncm-files
   : format-site-medium ( -- )
     fs-built? @ triggers x-usb-ncm-fs-already-built
     1 msc-blocks init-fat32-tool::init-partition-and-fat32
+    msc-blocks block-dev::flush-blocks
     true usb-class-msc::medium-changed? !
   ;
   [then]

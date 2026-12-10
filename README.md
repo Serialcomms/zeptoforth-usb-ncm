@@ -1,7 +1,7 @@
 
 Note - no further updates will be made to this repo and it will be archived shortly
 
-New repo available here https://github.com/Serialcomms/zeptoforth-usb-staging
+New repo available here with new USB stack and various bugfixes [https://github.com/Serialcomms/zeptoforth-usb-staging](https://github.com/Serialcomms/zeptoforth-usb-staging/tree/usb-ncm)
 
 # zeptoforth
 

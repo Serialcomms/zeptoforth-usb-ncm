@@ -131,7 +131,7 @@ shipped first, kept as a recovery lever.
 ##### `ncm-stage-on?`
 ( -- addr )
 
-Whether the per-stage timing instrumentation accumulates, false at
+Whether the per-stage timing instrumentation accumulates, true at
 boot. It prices the stages of the frame path in systick ticks for
 performance work; `MEASUREMENTS.md` at the repository root holds the
 numbers gathered with it.

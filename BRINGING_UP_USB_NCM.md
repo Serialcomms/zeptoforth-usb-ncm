@@ -468,12 +468,12 @@ code that registers an endpoint handler instead.
 **A RST on the server port usually means the endpoints are gone, not that
 the port is closed.** `http-main` waits with `no-timeout` while
 `http-start-set?` is false, and that flag is only set once the task has
-woken with the endpoint at `TCP_ESTABLISHED` or `TCP_CLOSE_WAIT`. An
-established connection that goes quiet after that is bounded by
-`close-delay` and is reaped. An endpoint left in `TCP_SYN_RECEIVED`, or one
-whose task never woke at all, is not. `net-config::max-endpoints` is 4 and
-`http-server-count` is 3, so three of those leave nothing listening and
-every later SYN falls through to `send-ipv4-rst-for-packet`.
+woken with the endpoint at `TCP_SYN_RECEIVED`, `TCP_ESTABLISHED` or
+`TCP_CLOSE_WAIT`. A connection that goes quiet after that, a half-open
+one included, is bounded by `close-delay` and is reaped. An endpoint
+whose task never woke at all is not. `net-config::max-endpoints` is 8 and
+`http-server-count` is 7, so seven of those leave nothing listening and
+every later SYN is answered by `send-ipv4-rst-for-syn-packet`.
 `init-http-state` stores a null endpoint and carries on when a listen
 fails, so the server still reports itself started. To see the real state:
 
@@ -484,16 +484,17 @@ usb-ncm-probe::dump-endpoints
 ```
 
 from `extra/rp_common/net_tools/usb_ncm_endpoint_probe.fs`, loaded after
-the net layer. Three endpoints reading `state 1 port 80` after
+the net layer. Seven endpoints reading `state 1 port 80` after
 `start-http-server` is the healthy case.
 
-Three upstream defects met along the way, none fixed here and all written
-up in `UPSTREAM_NOTES.md`: the RST above sent without its ACK flag and
-with a random sequence number, so hosts discard it; an endpoint left in
-`TCP_SYN_RECEIVED` never being reaped, which three unanswered SYNs can use
-to disable the server until reboot; and a failed listen in
-`init-http-state` being silent, so a server reports itself started with
-nothing listening.
+Three upstream defects met along the way are written up in
+`UPSTREAM_NOTES.md`, items 1 to 3: the RST above sent without its ACK flag
+and with a random sequence number, so hosts discarded it; an endpoint left
+in `TCP_SYN_RECEIVED` never being reaped, which three unanswered SYNs
+could use to disable what was then a three-task server until reboot; and
+a failed listen in `init-http-state` being silent, so a server reports
+itself started with nothing listening. Upstream 787b11f6 fixed the first
+two and is merged here; the third is still silent.
 
 ## Recovery
 

@@ -34,7 +34,7 @@ concurrent connections.
 ## A handler
 
 A handler is a word taking and returning nothing. `serve-page` wraps it in
-`with-output` and `with-input`, so ordinary Forth output words write the
+`with-output-and-type` and `with-input`, so ordinary Forth output words write the
 response body and `key` reads the request body. That is why a handler looks
 like it is merely printing.
 
@@ -213,9 +213,9 @@ forced: `sudo mkfs.vfat -F 32 /dev/sdX1` on a partition made with
 
 Then populate: mount the drive on the host, copy the tree in, `sync`,
 eject — and leave the board alone for ten seconds. The host's eject flushes its own cache to the device, and the
-board flushes its block cache to flash on the eject's SYNCHRONIZE CACHE
-and again on a timer; a reboot that races those can lose part of the
-write-back. The telltale of a partial loss is a file that lists but whose
+board flushes its block cache to flash on the eject's START STOP UNIT,
+on a timer, and at an orderly detach or `reboot`; a reset or power cycle
+that races those can lose part of the write-back. The telltale of a partial loss is a file that lists but whose
 content is wrong: the board serves stale bytes from the old cluster
 contents (`fat32.fs` reads a small file's first cluster straight from the
 directory entry), while the host refuses the same file with
@@ -334,7 +334,7 @@ can be long ones.
 
 Nothing arbitrates between the host writing blocks over mass storage and
 the file server reading them, so the two must not happen at once. Eject
-the drive on the host before serving; that sends SYNCHRONIZE CACHE, which
+the drive on the host before serving; that sends START STOP UNIT, which
 `usb_class_msc.fs` answers with `blks flush-blocks`. For a guard the host
 cannot forget, `true usb-class-msc::msc-write-protect!` before serving
 makes the medium read-only at the device, with writes refused and the
@@ -347,16 +347,12 @@ they fail noisily as Data Protect errors in the host's log.
 `init-fs` reads the MBR and the FAT32 partition in slot 0, so it raises on
 an unformatted drive rather than reporting anything friendlier.
 
-`serve-dir` emits `<li><a href="X">X</li>` with no closing `</a>`. Browsers
-recover; it is still wrong.
-
 ## Limits worth knowing
 
 Seven concurrent connections, as above. An eighth is not queued: with all
 seven endpoints in `TCP_ESTABLISHED` there is nothing in `TCP_LISTEN`, so
-the SYN is answered by `send-ipv4-rst-for-packet` — and by the defect in
-`UPSTREAM_NOTES.md` that RST is discarded by the client, which sees a
-connection timeout rather than a refusal. A browser opens up to six
+the SYN is answered with RST and ACK by `send-ipv4-rst-for-syn-packet`
+and the client sees a refusal. A browser opens up to six
 connections to one host as soon as it has a page's HTML, and does not
 retry a stylesheet or script whose connection failed: with
 `max-endpoints` at four, and so three server tasks, pages rendered
@@ -366,10 +362,9 @@ Of the eight endpoints `net-config::max-endpoints` allows, the server takes
 seven, leaving one for everything else on the interface — a DNS lookup or
 an outgoing connection from your own code shares that one.
 
-An endpoint left in `TCP_SYN_RECEIVED` is never reaped, so seven peers that
-send a SYN and never complete the handshake will leave nothing listening
-until a reboot, and with the RST defect described in `UPSTREAM_NOTES.md`
-the port will not even report itself closed. `usb-ncm-probe::dump-endpoints`
+An endpoint left in `TCP_SYN_RECEIVED` is reaped after `close-delay`, five
+seconds, so seven peers that send a SYN and never complete the handshake
+leave nothing listening for that long. `usb-ncm-probe::dump-endpoints`
 from `net_tools/usb_ncm_endpoint_probe.fs` shows the state of each endpoint;
 seven at `state 1 port 80` is healthy.
 

@@ -1314,7 +1314,7 @@ begin-module usb-core
 
   \ Device connected to active USB host (SIE = Serial Interface Engine)
   : usb-handle-device-connect ( -- )
-    USB_SIE_STATUS USB_SIE_STATUS_DEVICE_CONNECTED and if
+    USB_SIE_STATUS @ USB_SIE_STATUS_DEVICE_CONNECTED and if
       true usb-device-connected? !
     else
       false usb-device-connected? !
@@ -1372,10 +1372,10 @@ begin-module usb-core
   \ reboot is already orderly; this word is the sequence on its own, for
   \ a UART console build where the board should stay up to be watched.
   : usb-orderly-detach ( -- )
+    detach-usb-classes
     false usb-device-connected? !
     false usb-device-configured? !
     false usb-readied? !
-    detach-usb-classes
     usb-remove-device
     usb-detach-settle-ms @ 1000 * 0 timer::delay-us
   ;
@@ -1411,10 +1411,10 @@ begin-module usb-core
     reboot-hook @ saved-reboot-hook !
     [:
       saved-reboot-hook @ ?execute
+      detach-usb-classes
       false usb-device-connected? !
       false usb-device-configured? !
       false usb-readied? !
-      detach-usb-classes
       20000. timer::delay-us
       usb-remove-device
       20000. timer::delay-us

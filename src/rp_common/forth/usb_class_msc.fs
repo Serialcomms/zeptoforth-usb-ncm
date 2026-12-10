@@ -528,7 +528,7 @@ begin-module usb-class-msc
           blks block-size  reverse-byte-order SCSI-capacity-data 4 + !
           SCSI-capacity-data SCSI-capacity-size send-response-data
         else
-          SCSI-response
+          SCSI-request-sense-data-no-medium SCSI-check-condition-response
         then
       endof
 
@@ -550,7 +550,7 @@ begin-module usb-class-msc
             SCSI-request-sense-data-lba-range SCSI-check-condition-response
           then
         else
-          SCSI-response
+          SCSI-request-sense-data-no-medium SCSI-check-condition-response
         then
       endof
 
@@ -601,7 +601,7 @@ begin-module usb-class-msc
             SCSI-request-sense-data-write-protected
             SCSI-check-condition-response
           else
-            SCSI-response
+            SCSI-request-sense-data-no-medium SCSI-check-condition-response
           then
         then
       endof
@@ -794,7 +794,9 @@ begin-module usb-class-msc
           endof
           mounted-1 of
             prevent-removal @ 0= if
-              blks if blks flush-blocks then
+              blks if
+                blks ['] flush-blocks try if drop 1 msc-faults +! then
+              then
               unmounted to mounted-state
             then
             default-timeout to current-timeout
@@ -968,7 +970,7 @@ begin-module usb-class-msc
   \ leave nothing to do; this is the guarantee that a reboot cannot race
   \ them, which one measurably did.
   : detach-msc ( -- )
-    blks if blks flush-blocks then
+    blks if blks ['] flush-blocks try if drop then then
   ;
 
   : register-msc-class { first-interface -- }

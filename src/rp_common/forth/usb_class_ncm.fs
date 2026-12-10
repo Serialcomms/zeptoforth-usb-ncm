@@ -380,6 +380,7 @@ begin-module usb-class-ncm
   \ receive mark runs once per packet, which is 24 times a frame.  That
   \ is now a measurable part of what is being measured, so it can be
   \ turned off without rebuilding: set this to false, run, and compare.
+  \ DIAG ncm-stage: per-stage timing, documented in docs/words/usb_ncm.md
   variable ncm-stage-on?
 
   \ Add the interval since the previous mark to this total, unless the link

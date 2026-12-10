@@ -149,7 +149,7 @@ Clear them.
 ## Tools
 
 `extra/rp_common/usb_ncm/usb_ncm_frame.fs` attaches zeptoIP to the
-frame interface. `extra/rp_common/usb_ncm/usb_ncm_frame_echo.fs` echoes
+frame interface. `extra/rp_common/diagnostics/usb_ncm_frame_echo.fs` echoes
 frames of the IEEE local experimental ethertype $88B5 below any IP
 stack, for frame-path timing with the matching host tool, and is also a
 compact example of the frame interface in use.

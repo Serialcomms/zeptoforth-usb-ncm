@@ -365,7 +365,7 @@ an outgoing connection from your own code shares that one.
 An endpoint left in `TCP_SYN_RECEIVED` is reaped after `close-delay`, five
 seconds, so seven peers that send a SYN and never complete the handshake
 leave nothing listening for that long. `usb-ncm-probe::dump-endpoints`
-from `net_tools/usb_ncm_endpoint_probe.fs` shows the state of each endpoint;
+from `diagnostics/usb_ncm_endpoint_probe.fs` shows the state of each endpoint;
 seven at `state 1 port 80` is healthy.
 
 `http-buffer-size` bounds the request headers the server will accept, and

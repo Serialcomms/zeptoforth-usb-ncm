@@ -18,8 +18,8 @@
 \ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 \ SOFTWARE.
 
-\ FILE     extra/rp_common/usb_ncm/usb_ncm_frame_echo.fs
-\ VERSION  V01  2026-12-07
+\ FILE     extra/rp_common/diagnostics/usb_ncm_frame_echo.fs
+\ VERSION  V02  2026-12-10
 \
 \ grep VERSION for the copy on disk, ncm-echo-version on the console for
 \ the copy loaded.
@@ -128,7 +128,7 @@ begin-module ncm-echo
   end-module> import
 
   : ncm-echo-version ( -- )
-    ." usb_ncm_frame_echo V01 2026-12-07" cr
+    ." usb_ncm_frame_echo V02 2026-12-10" cr
   ;
 
   : ncm-echo-status ( -- )

@@ -121,8 +121,9 @@ begin-module net-http
     \ Timed out connection close delay
     1000 constant timed-out-close-delay
 
-    \ The count of requests abandoned because handling them raised an
-    \ exception, and the latest such exception
+    \ DIAG http-abandoned: the count of requests abandoned because
+    \ handling them raised an exception, and the latest such exception,
+    \ displayed by extra/rp_common/diagnostics/http_diag.fs
     variable http-abandoned-count
     variable http-abandoned-exception
 
@@ -682,6 +683,7 @@ begin-module net-http
                 self [: dup recv-data handle-input ;] try
                 ?dup if
                   nip
+                  \ DIAG http-abandoned
                   http-abandoned-exception !
                   1 http-abandoned-count +!
                   \ Received data not yet retired leaves the endpoint
@@ -1011,13 +1013,6 @@ begin-module net-http
 
   \ Serve an OK destination
   : http-ok. ( D: content-type -- ) current-http-server dyn@ serve-ok ;
-
-  \ Display how many requests were abandoned on an exception, and the
-  \ latest exception's message
-  : http-abandoned. ( -- )
-    cr ." requests abandoned: " http-abandoned-count @ .
-    http-abandoned-exception @ ?dup if cr ." latest exception:   " execute then
-  ;
 
   \ URL-decode a string
   : url-decode { addr bytes dest-addr dest-bytes -- dest-addr' bytes' valid? }

@@ -95,6 +95,7 @@ begin-module usb-class-msc
   \ answered with CHECK CONDITION, or 0 to let the medium state decide
   variable pending-sense
 
+  \ DIAG msc-faults:
   \ Commands that failed with an exception from the block device, and the
   \ last exception itself, for inspection from the console
   variable msc-faults
@@ -104,11 +105,13 @@ begin-module usb-class-msc
   \ whether a host's eject flushed the block cache to flash, or only the
   \ settle timer stood between a reboot and losing the write-back, is a
   \ question this answers from the bench
+  \ DIAG msc-syncs
   variable msc-syncs
 
   \ START STOP UNIT commands received, likewise for the bench: a host's
   \ eject reaches the device this way when it sends no SYNCHRONIZE CACHE
   \ at all, which Ubuntu's was measured doing
+  \ DIAG msc-stops
   variable msc-stops
 
   \ Whether the medium is write protected.  Set with msc-write-protect!,

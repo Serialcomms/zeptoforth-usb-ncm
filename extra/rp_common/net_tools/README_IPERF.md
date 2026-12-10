@@ -80,6 +80,6 @@ reaches on the same board, and what these words measured over zeptoIP,
 with the gap between them itemised in `UPSTREAM_NOTES.md`. An iperf
 number from this tool measures the whole path — class driver, frame
 interface and zeptoIP together — so a change in it localises nothing by
-itself; the frame-layer echo (`extra/rp_common/usb_ncm/
+itself; the frame-layer echo (`extra/rp_common/diagnostics/
 usb_ncm_frame_echo.fs`) is the companion that takes zeptoIP out of the
 loop.

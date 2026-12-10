@@ -989,7 +989,8 @@ provoke it.
 
 Changed here so that an exception from handling a request closes that
 connection and returns the task to listening, with a count and the
-latest exception kept for `net-http::http-abandoned.`.
+latest exception kept for `net-http-diag::http-abandoned.`
+(`extra/rp_common/diagnostics/http_diag.fs`).
 
 In the same loop, the recovery after a timed-out `wait-ready-endpoint`
 called `['] close-tcp-endpoint try` with two operands and, when that also

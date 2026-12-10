@@ -95,7 +95,7 @@ class-registry rework exists to support, and the bounds on
 
 ## The on-device probe
 
-`extra/rp_common/net_tools/usb_ncm_endpoint_probe.fs`, loaded after the net
+`extra/rp_common/diagnostics/usb_ncm_endpoint_probe.fs`, loaded after the net
 layer. zeptoIP has `net-config::max-endpoints` endpoints for the whole
 interface and no way to see what holds them, and a failed listen is silent,
 so a server can report itself started while nothing is listening.

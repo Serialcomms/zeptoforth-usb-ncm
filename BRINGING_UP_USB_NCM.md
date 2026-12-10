@@ -483,7 +483,7 @@ usb-ncm-probe::learn-endpoints        \ while they are all still free
 usb-ncm-probe::dump-endpoints
 ```
 
-from `extra/rp_common/net_tools/usb_ncm_endpoint_probe.fs`, loaded after
+from `extra/rp_common/diagnostics/usb_ncm_endpoint_probe.fs`, loaded after
 the net layer. Seven endpoints reading `state 1 port 80` after
 `start-http-server` is the healthy case.
 

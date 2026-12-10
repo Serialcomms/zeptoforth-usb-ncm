@@ -407,7 +407,7 @@ it over the NCM link with nothing else alongside.
 
 Status: exercised on an RP2350 in both directions.""")
 
-copy('docs/words/usb_device.md','docs/words/usb_ncm.md','docs/index.rst','docs/words/console.md','BUILDING_AND_USING_ZEPTOIP.md','README.md')
+copy('docs/words/usb_device.md','docs/words/usb_ncm.md','docs/index.rst','docs/words/console.md','BUILDING_AND_USING_ZEPTOIP.md','README.md','QUICK_START_USB_NCM.md')
 commit("docs: the USB device, the NCM class, and zeptoIP over NCM","""
 docs/words/usb_device.md covers choosing classes at boot, detaching,
 the interrupt priority and the mass storage words;

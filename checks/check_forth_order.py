@@ -41,6 +41,12 @@ FILES = [
     "extra/rp_common/net_tools/http_server_files.fs",
     "extra/rp_common/net_tools/usb_ncm_files_ipv4.fs",
     "extra/rp_common/diagnostics/usb_ncm_files_timing.fs",
+    # the diagnostics display words, loaded last
+    "extra/rp_common/diagnostics/lock_diag.fs",
+    "extra/rp_common/diagnostics/frame_process_diag.fs",
+    "extra/rp_common/diagnostics/ipv4_endpoints.fs",
+    "extra/rp_common/diagnostics/http_diag.fs",
+    "extra/rp_common/diagnostics/usb_ncm_endpoint_probe.fs",
 ]
 
 # Definition forms, as ( regex, group holding the defined name )

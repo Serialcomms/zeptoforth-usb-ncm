@@ -133,8 +133,7 @@ shipped first, kept as a recovery lever.
 
 Whether the per-stage timing instrumentation accumulates, true at
 boot. It prices the stages of the frame path in systick ticks for
-performance work; `MEASUREMENTS.md` at the repository root holds the
-numbers gathered with it.
+performance work.
 
 ##### `ncm-stage-report.`
 ( -- )
@@ -152,6 +151,5 @@ Clear them.
 frame interface. `extra/rp_common/diagnostics/usb_ncm_frame_echo.fs` echoes
 frames of the IEEE local experimental ethertype $88B5 below any IP
 stack, for frame-path timing with the matching host tool, and is also a
-compact example of the frame interface in use.
-`BRINGING_UP_USB_NCM.md` at the repository root records the bring-up
-and the hardware behaviour learned on the way.
+compact example of the frame interface in use. The other diagnostic
+tools are described in `extra/rp_common/diagnostics/README.md`.

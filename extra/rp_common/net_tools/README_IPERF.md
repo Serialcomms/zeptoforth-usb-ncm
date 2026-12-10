@@ -74,10 +74,7 @@ check that the two ends agree about roughly how much moved.
 
 ## Reading the numbers
 
-`MEASUREMENTS.md` at the repository root holds the reference figures for
-this hardware: what the raw frame layer sustains, what the C stack
-reaches on the same board, and what these words measured over zeptoIP,
-with the gap between them itemised in `UPSTREAM_NOTES.md`. An iperf
+An iperf
 number from this tool measures the whole path — class driver, frame
 interface and zeptoIP together — so a change in it localises nothing by
 itself; the frame-layer echo (`extra/rp_common/diagnostics/

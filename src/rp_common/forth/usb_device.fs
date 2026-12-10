@@ -47,8 +47,8 @@
 \ the newest definition always decides, and the boot names differ from
 \ the build names.  Both guard against the same thing: a word inside the
 \ image save-flash-mini-dict stores cannot be shadowed across a reboot
-\ where ordinary lookup is concerned (UPSTREAM_NOTES.md item 17), and the
-\ image is re-saved at every boot, absorbing new definitions.  The linear
+\ where ordinary lookup is concerned, and the image is re-saved whenever
+\ the newest flash word is not in it, absorbing new definitions.  The linear
 \ walk keeps the selection correct whatever the image holds; the fresh
 \ names keep the console honest for the first definition at least.  After
 \ later toggles the console's own reading of a flag can be stale, so the
@@ -123,8 +123,7 @@ begin-module usb-device
   \   5  interrupt in                  NCM   link and speed notifications
   \
   \ 2 and 5 were spare for a second CDC that was never used.  max-usb-
-  \ endpoints is 16, so anything added later takes 6 upwards.  The table in
-  \ BRINGING_UP_USB_NCM.md carries the packet sizes as well.
+  \ endpoints is 16, so anything added later takes 6 upwards.
   \ ------------------------------------------------------------------
   \ Boot-time class selection
   \ ------------------------------------------------------------------
@@ -140,8 +139,8 @@ begin-module usb-device
   \ find-all-dict, a linear walk from flash-latest, deliberately: the
   \ newest definition then always wins.  Looked up through find, a flag
   \ absorbed into the saved mini-dictionary image cannot be shadowed
-  \ across a reboot (UPSTREAM_NOTES.md item 17), and with the image
-  \ re-saved at every boot, the first boot after any definition absorbs
+  \ across a reboot, and since the image is re-saved when the newest
+  \ flash word is not in it, the first boot after any definition absorbs
   \ it, so the very next toggle would silently revert.
   : find-flag ( addr bytes default -- flag )
     { default }
@@ -163,8 +162,8 @@ begin-module usb-device
 
   \ The classes this boot actually selected.  The authoritative answer:
   \ reading a flag constant at the console can show a stale value once
-  \ the mini-dictionary image has absorbed an older definition of it
-  \ (UPSTREAM_NOTES.md item 17), but this is what init-usb read.
+  \ the mini-dictionary image has absorbed an older definition of it,
+  \ but this is what init-usb read.
   : usb-classes ( -- )
     ." cdc: " usb-cdc-enabled? @ if ." yes" else ." no" then
     ."   msc: " usb-msc-enabled? @ if ." yes" else ." no" then

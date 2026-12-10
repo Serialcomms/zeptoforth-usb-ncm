@@ -265,9 +265,9 @@ begin-module frame-process
           ?raise
         again
       \ Data stack 1024 rather than upstream's 256.  The 228 to 232 bytes
-      \ seen in use at two panics included cells leaked by net_ipv4.fs
-      \ (UPSTREAM_NOTES.md item 20), so they are not what the refresh and
-      \ send path needs; that has not been measured with a balanced stack.
+      \ seen in use at two panics included cells leaked by defects in
+      \ net_ipv4.fs since fixed, so they are not what the refresh and send
+      \ path needs; that has not been measured with a balanced stack.
       \ The data stack overflows downwards into this task's own task
       \ structure.
       ;] 1024 1024 2048 1 spawn-on-core

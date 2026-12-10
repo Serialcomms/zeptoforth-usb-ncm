@@ -39,7 +39,7 @@
 \   usb-ncm-probe::learn-endpoints        \ while they are all still free
 \   usb-ncm-probe::dump-endpoints         \ all closed
 \   usb-ncm-http::start-http-server
-\   usb-ncm-probe::dump-endpoints         \ expect three listening on 80
+\   usb-ncm-probe::dump-endpoints         \ expect seven listening on 80
 \
 \ free-endpoints says how many are available, taking them and giving them
 \ straight back, so it can be run at any point.

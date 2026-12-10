@@ -2477,7 +2477,7 @@ begin-module net-ipv4
       method send-syn ( endpoint self -- )
       
       \ Send an IPv4 TCP SYN+ACK packet
-      method send-ipv4-syn-ack ( src-addr addr bytes endpoint self -- )
+      method send-ipv4-syn-ack ( src-addr dest-addr addr bytes endpoint self -- )
 
       \ Send an IPv4 TCP RST packet in response to a SYN packet
       method send-ipv4-rst-for-syn-packet ( src-addr addr bytes self -- )

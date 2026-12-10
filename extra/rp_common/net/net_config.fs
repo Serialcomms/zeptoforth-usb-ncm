@@ -54,9 +54,10 @@ begin-module net-config
   \ 217 KB/s, which is one window per 13.8 ms: round trip bound, not
   \ processing bound.  The host used a 16 KB window for the same test.
   \
-  \ This costs max-endpoints times itself in RAM: 12 KB at 3000, 24 KB
-  \ here, 48 KB at 12000.  It is also bounded by max-in-packets, 16: at
-  \ 1460 bytes a segment 12000 needs 8 of them and 3000 needs 2.
+  \ This costs max-endpoints times itself in RAM: with eight endpoints,
+  \ 24 KB at 3000, 48 KB here, 96 KB at 12000.  It is also bounded by
+  \ max-in-packets, 16: at 1460 bytes a segment 12000 needs 8 of them and
+  \ 3000 needs 2.
   \
   \ 12000 advertised correctly and moved data, then hung the board after a
   \ run.  6000 is half the extra RAM and still double the window, which

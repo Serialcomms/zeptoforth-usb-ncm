@@ -29,7 +29,7 @@
 \
 \ The filesystem must already hold an MBR with a FAT32 partition in slot 0,
 \ which is what a host gets by formatting the drive mass storage presents.
-\ init-file-server reads that partition, so format and populate the drive
+\ init-fs reads that partition, so format and populate the drive
 \ first, and eject it before serving: nothing arbitrates between the host
 \ writing blocks and this reading them.  true
 \ usb-class-msc::msc-write-protect! before serving is the guard the host

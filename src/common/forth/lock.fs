@@ -251,6 +251,13 @@ begin-module lock
   variable released-unowned-holder
   variable released-unowned-releaser
 
+  \ Zero the record at boot, so that anything in it is a real failure
+  : init-lock-diag ( -- )
+    0 released-unowned-lock ! 0 released-unowned-holder !
+    0 released-unowned-releaser !
+  ;
+  initializer init-lock-diag
+
   \ Display the last failed release-lock ownership check
   : lock-release-diag ( -- )
     cr ." lock:     " released-unowned-lock @ h.8

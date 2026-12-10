@@ -621,7 +621,7 @@ begin-module net-ipv4
               current-seq self first-in-packet-seq @ - { current-diff }
               self in-packet-sizes index 1 lshift + h@ { current-size }
               diff current-diff <
-              diff bytes + current-diff <= if
+              diff bytes + current-diff <= and if
                 addr bytes seq index self insert-tcp-packet
                 0 to bytes
               else
@@ -3341,7 +3341,7 @@ begin-module net-ipv4
     :noname { addr bytes endpoint self -- }
       addr bytes endpoint self process-ipv4-basic-ack
       addr tcp-ack-no @ rev
-      endpoint endpoint-local-seq@ = if
+      endpoint endpoint-local-seq@ 1+ = if
         TCP_CLOSED endpoint endpoint-tcp-state!
         endpoint self put-ready-endpoint
       then
@@ -3415,7 +3415,7 @@ begin-module net-ipv4
       endpoint endpoint-ipv4-remote@
       endpoint endpoint-local-port@
       endpoint endpoint-local-seq@
-      addr tcp-seq-no @ rev 1+
+      endpoint endpoint-ack@
       endpoint endpoint-local-window@
       [ TCP_FIN TCP_ACK or ] literal
       endpoint endpoint-remote-mac-addr@

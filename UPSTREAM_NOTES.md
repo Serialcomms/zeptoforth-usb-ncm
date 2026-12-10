@@ -819,6 +819,9 @@ silently extended. An alternative for the second arm is to hand the lock
 on and raise `x-timed-out`; what matters is that it must not both
 forfeit the lock and report success.
 
+Checked against upstream master 3feca158 (2026-12-08): both arms are
+present, `lock.fs` lines 282 to 297.
+
 ## 20. IPv4 TCP: four data stack imbalances in the frame-process path
 
 All four are in `extra/rp_common/net/net_ipv4.fs` on upstream master and
@@ -848,11 +851,11 @@ calls `handle-panic`.
   is `>r 2drop 2drop r>`, which is balanced. `net_ipv6.fs` line 3849 has
   the same `drop 2drop 2drop`.
 
-- `process-ipv4-syn-packet` again (line 2998): when
+- `process-ipv4-syn-packet` again (line 2999): when
   `find-listen-ipv4-endpoint` finds nothing it returns `0 false`, and the
   `else` branch sends the RST without dropping the `0`. One cell is left
   for every SYN that arrives with no endpoint listening. `net_ipv6.fs`
-  line 3552 drops it. A browser reaches this within one page load: it
+  line 3553 drops it. A browser reaches this within one page load: it
   opens more connections at once than a small server has listening
   endpoints, so the surplus SYNs are refused.
 
@@ -865,8 +868,107 @@ the 256-byte stack the board panicked after a few page loads; with a
 tree. Each panic was `handle-panic` from the guard check in
 `switch-tasks`, in PendSV, with the frame-process task current.
 
-The 256-byte data stack is itself close to its limit: 228 to 232 bytes
-were in use in the send path at the moment of two of the panics.
+228 to 232 bytes of the 256 were in use at the moment of two of the
+panics. That figure includes the cells already leaked, so it does not
+show what the receive, refresh and send paths need on a balanced stack;
+that has not been measured.
+
+Checked against upstream master 3feca158 (2026-12-08): all four are
+present at the lines given, and the stack is still 256 bytes
+(`frame_process.fs` line 197). The ACK dispatcher's default branch needs
+the endpoint to leave the seven states the `case` handles between
+`find-connect-ipv4-endpoint` and the state read, `match-ipv4-connect?`
+having excluded `TCP_CLOSED` and `TCP_LISTEN`; the other three are on
+ordinary paths.
+
+3feca158 itself fixes a fifth imbalance in the same file, which this
+branch still has because it is merged only through c09176d3:
+`add-in-tcp-packet` (line 624), where `diff current-diff <` was followed
+by `diff bytes + current-diff <= if` with no `and`, leaving one flag for
+each pass of the loop when a segment arrives while out-of-order segments
+are held. `net_ipv6.fs` line 627 likewise.
+
+### Further imbalances, found by inspection
+
+Found on 2026-12-10 by tracing each branch in the source. None has been
+exercised on hardware. All are present in upstream master 3feca158 and
+the line numbers are upstream's. `+n` is cells left behind, `-n` cells
+consumed from below.
+
+Frame-process task, `net_ipv4.fs`:
+
+- `process-ipv4-packet` (2934): the default branch,
+  `>r 2drop 2drop drop r>`, drops five of the six operands. +1 for each
+  accepted packet whose protocol is not ICMP, TCP or UDP.
+- `process-fragment` (2924): `fragment-collect clear-fragment` lacks
+  `self`. -1, and `clear-fragment` dispatched on whatever cell lay below,
+  for each datagram reassembled.
+- `apply-fragment` (2261): `dup bytes <> if false exit then` exits with
+  the total length still on the stack. +1 for a fragment whose total
+  length exceeds the bytes received.
+- `process-ipv4-mdns-request` (3622): `with-allot not if exit then` exits
+  with the name flag still on the stack. +1 for each mDNS query whose
+  name does not parse, with mDNS enabled.
+- `process-ipv4-dhcpack` (4990): a single `drop` after
+  `find-var-dhcp-opt` fails, which returns `0 0 false`. +1 for each
+  DHCPACK carrying no DNS server option.
+
+Frame-process task, `net_misc.fs`, shared by IPv4 and IPv6:
+
+- `tcp-mss@` (1052, 1054, 1055): the three `0 false exit` in the default
+  branch of the `case` leave the selector. +1 for each SYN or SYN+ACK
+  carrying an option other than END, NOP or MSS that is truncated or has
+  a length below 2.
+- `find-fixed-dhcp-opt` (1115 to 1139) and `find-var-dhcp-opt` (1148 to
+  1172): `bytes 0> if ... then` has no `else`, so when the options run
+  out without DHCP_END `until` takes its flag from below. The truncated
+  option test (1126, 1159) pushes its result and carries on: +3 and +4
+  where that option is the one sought.
+
+Frame-process task, `net_ipv6.fs`:
+
+- `process-icmpv6-router-advertise-packet` (4699): `dup 0= if exit then`
+  leaves the zero. +1 for each router advertisement with a zero lifetime
+  during router discovery.
+- `process-ipv6-mdns-request` (4297): as IPv4.
+- `ipv6-multicast-addr-listen?` (3385) and `ipv6-addr-listen?` (3428): a
+  stray `and` after `ipv6=` in the deprecated address loops. -1 for each
+  pass, and the result depends on the cell below; only while an address
+  is deprecated.
+- `refresh-valid` (6418): `false intf-dhcpv6-set? !` lacks `self`. -1 and
+  a store to a low address on every refresh once a DHCPv6 address's valid
+  time has passed.
+
+Other tasks:
+
+- `<ipv4-interface>` and `<ipv6-interface>` constructors (`net_ipv4.fs`
+  2782, `net_ipv6.fs` 2955): `lock-size self mdns-hostname-lock
+  init-lock`, where `init-lock` takes the address only. +1 once, on the
+  task that creates the interface.
+- `resolve-dns-ipv4-addr` (3890) and `resolve-dns-ipv6-addr` (4892): a
+  cached entry with a non-zero response falls into the loop with its
+  address still on the stack. +1 and +4.
+- `allocate-dns-name-heap` (`net_ipv4.fs` 1174, `net_ipv6.fs` 1184):
+  `2drop 0 false 0` after a `try` with two operands. +1, and
+  `save-dns-name` (1157, 1167) does not drop the returned zero: +1 more
+  for each failed allocation.
+- `age-out-mac-addrs` (`net_ipv6.fs` 1252): `2@ -1. <> if` compares the
+  two halves of the constant with each other. +2 for each pass, 32 a
+  call, and the ageing never runs.
+- `attempt-ipv4-dhcp-arp` (`net_ipv4.fs` 3874): the timeout is stored and
+  then `self swap` reaches below the word's own cells. -1 for each wait.
+  The word has no caller.
+- `parse-byte` (`http_server.fs` 206): `not if addr bytes + 0 0 false
+  false exit then` leaves the value `parse-unsigned` returned. +1 on the
+  HTTP task for each URI matcher that reaches an invalid percent escape.
+- `serve-dir` (`http_server_files.fs` 152 to 158): the redirect branch
+  exits without dropping `dir`. +1 on the HTTP task for each request
+  naming a directory without its trailing slash.
+- `prepare-faulted-state` (`src/common/forth/exception.fs` 60 and 66,
+  from b704e661, which is not merged here): `flush-console-hook @
+  saved-flush-console-hook` and the error hook's equivalent lack `!`. +4
+  for each fault, and `restore-hooks` then loads two variables that were
+  never written.
 
 ## 21. http_server.fs: an exception while handling a request ends the task
 
@@ -890,7 +992,15 @@ connection and returns the task to listening, with a count and the
 latest exception kept for `net-http::http-abandoned.`.
 
 In the same loop, the recovery after a timed-out `wait-ready-endpoint`
-calls `['] close-tcp-endpoint try` with two operands and, when that also
-times out, removes the exception and one operand with `2drop 0`, leaving
-one cell on the task's data stack each time. The matching code four
-lines above uses `2drop drop`.
+called `['] close-tcp-endpoint try` with two operands and, when that also
+timed out, removed the exception and one operand with `2drop 0`, leaving
+one cell on the task's data stack each time. **Fixed upstream in
+91270a04** (2026-12-08), which makes it `2drop drop 0` here and in
+`tcp_client.fs` and `tcp_server.fs`. This branch has the same change in
+`http_server.fs` but not yet in the other two files, being merged only
+through c09176d3.
+
+Checked against upstream master 3feca158 (2026-12-08): `recv-data` and
+`handle-input` are still outside any `try`, `http_server.fs` lines 650
+and 651. Upstream's `max-endpoints` is 4, so the three tasks above are
+its default; here it is 8 and the server has seven.

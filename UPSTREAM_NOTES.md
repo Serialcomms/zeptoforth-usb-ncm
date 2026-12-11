@@ -822,6 +822,30 @@ forfeit the lock and report success.
 Checked against upstream master 3feca158 (2026-12-08): both arms are
 present, `lock.fs` lines 282 to 297.
 
+Re-read on 2026-12-11 against upstream at 3feca158; the analysis stands,
+with two refinements.
+
+The still-queued arm is the ordinary case: every claim that times out
+takes it. It also does more than overwrite the holder. `next-lock-hold`
+begins with `current-task lock restore-priority`, which searches the
+task's held-locks chain for a lock that is not on it. With other locks
+held the search ends harmlessly; with none, `current-lock` is 0 and the
+loop reads `0 lock-prev-held @`, address 8, and follows whatever it
+finds.
+
+The already-granted arm is narrow. `do-ready` sets the task's state to
+`readied`, which clears a timed-out mark, so the arm is reached only when
+the scheduler on the waiter's core reads `blocked-timeout`, the grant
+arrives from the other core, and the scheduler then writes
+`block-timed-out` over it. It needs two cores and has not been provoked.
+
+`test/common/lock_timeout_test.fs` demonstrates the first arm on one
+board, with the kernel's `claim-lock` and a verbatim copy of upstream's
+side by side: after a waiter's claim times out, `lock-holder-task` names
+the waiter and the holder's `release-lock` raises
+`x-not-currently-owned`; under load a task enters the critical section
+while another is inside.
+
 ## 20. IPv4 TCP: four data stack imbalances in the frame-process path
 
 All four are in `extra/rp_common/net/net_ipv4.fs` on upstream master and

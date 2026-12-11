@@ -34,7 +34,7 @@ MISC='extra/rp_common/net/net_misc.fs'; HS='extra/rp_common/net_tools/http_serve
 HF='extra/rp_common/net_tools/http_server_files.fs'; FP='extra/rp_common/net/frame_process.fs'
 NC='extra/rp_common/net/net_config.fs'
 
-apply(LOCK,[2])
+apply(LOCK,[2]); copy('test/common/lock_timeout_test.fs')
 commit("lock: fix ownership corruption in claim-lock's timeout path","""
 A waiter whose with-timeout deadline passed while blocked in claim-lock
 took one of two arms, both wrong. Still queued, it ran next-lock-hold

@@ -8,18 +8,17 @@ none is needed for normal use. Two kinds:
   all. The words that display what they record are in this directory.
 - **Stand-alone tools** are loaded when wanted.
 
-`diagnostics_all.fs` loads the four display files. It needs zeptoIPv4 and
-the HTTP server loaded first.
+`diagnostics_all.fs` loads the two display files. It needs zeptoIPv4
+loaded first.
 
 ## Measurement points
 
 | `DIAG` name | Where | Records | Displayed by |
 | --- | --- | --- | --- |
-| `lock-release` | `src/common/forth/lock.fs` | the lock, its holder and the releasing task when `release-lock`'s ownership check fails | `lock-diag::lock-release-diag` |
 | `frame-depth` | `extra/rp_common/net/frame_process.fs` | the frame-process task's data stack depth at the top of its loop, and the greatest seen | `frame-process-diag::frame-leak-diag` |
 | `frame-leak` | `extra/rp_common/net/frame_process.fs` | cells left on that stack by frame handling and by refresh, and the latest frame that left any | `frame-process-diag::frame-leak-diag` |
-| `http-abandoned` | `extra/rp_common/net_tools/http_server.fs` | requests ended by an exception, and the latest exception | `net-http-diag::http-abandoned.` |
 | `msc-faults` | `src/rp_common/forth/usb_class_msc.fs` | commands that failed on an exception from the block device, and the latest exception | `usb-class-msc::msc-faults @ .` |
+| `msc-read-timing` | `src/rp_common/forth/usb_class_msc.fs` | per block of a READ: time fetching it, sending it, and waiting for the class task to be woken | `usb-class-msc::msc-read-timing.` |
 | `msc-syncs`, `msc-stops` | `src/rp_common/forth/usb_class_msc.fs` | SYNCHRONIZE CACHE and START STOP UNIT commands received | `usb-class-msc::msc-syncs @ .` |
 | `ncm-stage` | `src/rp_common/forth/usb_class_ncm.fs` | time spent in each stage of the NCM path | `usb-class-ncm::ncm-stage-report.`, see `docs/words/usb_ncm.md` |
 
@@ -47,10 +46,8 @@ flags: `$02` SYN, `$10` ACK, `$11` FIN+ACK, `$04` RST.
 
 | File | Module | Needs | Answers |
 | --- | --- | --- | --- |
-| `lock_diag.fs` | `lock-diag` | the kernel | which lock a failed release named, who held it, who released it |
 | `frame_process_diag.fs` | `frame-process-diag` | zeptoIP | is anything leaving cells on the frame-process stack, and which frame |
 | `ipv4_endpoints.fs` | `net-ipv4-diag` | zeptoIPv4 | what state each endpoint of an interface is in; takes no lock |
-| `http_diag.fs` | `net-http-diag` | the HTTP server | have requests been abandoned on an exception, and on which |
 | `usb_ncm_endpoint_probe.fs` | `usb-ncm-probe` | zeptoIP over NCM | endpoint states by handle, how many are free, and a listen with no server behind it |
 | `usb_ncm_frame_echo.fs` | `ncm-echo` | the NCM class, no IP stack | frame-layer round trip and throughput, with a host tool sending ethertype `$88B5` |
 | `usb_ncm_files_timing.fs` | `usb-ncm-timing` | the NCM file server | how long `read-file` takes apart from the send path |

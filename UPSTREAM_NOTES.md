@@ -18,6 +18,21 @@ are from serving a 23 KiB file to `curl` over the NCM link on an RP2350 at
 
 A seventh section records an unexplained measurement rather than a defect.
 
+## Status against upstream fc6e0cc1 (2026-12-15)
+
+| Item | State upstream |
+| --- | --- |
+| 17, mini-dictionary shadowing | Fixed in 0c94a262; seen working on an RP2350. |
+| 19, `claim-lock` timeout | Fixed another way in 86f3dca5. One consequence remains: item 25. |
+| 20, IPv4 TCP imbalances | The four measured ones fixed in 451e5e4e, with most of the further list. Still present: `resolve-dns-ipv4-addr` on a cached error; the DHCP option searches in `net_misc.fs` when the options run out; in `net_ipv6.fs` the router advertisement lifetime, one stray `and` (3388), `refresh-valid` without `self`, `2@ -1. <>` in `age-out-mac-addrs`, and `resolve-dns-ipv6-addr` on a cached error. |
+| 21, HTTP task death | Taken in e53c21be, extended to `tcp_server.fs` and `tcp_client.fs`, reporting the exception on the error console. See item 26. |
+| 22, `exception.fs` | Fixed in 451e5e4e. |
+| 23, unterminated string | Still present, `net_ipv6.fs:6071`. |
+
+Items 24 to 27 are new. This tree is upstream 337f9405 with the series of
+`zeptoforth-usb-staging` branch `4_msc_tidy`; `net_ipv4.fs`, `lock.fs`
+and `http_server.fs` are upstream's unchanged.
+
 ## 1. A TCP RST answering a SYN omits the ACK flag
 
 `extra/rp_common/net/net_ipv4.fs`, `send-ipv4-rst-for-packet`.
@@ -1057,3 +1072,105 @@ cr ." Non-matching DHCP transact ID's
 has no closing quote, so with `debug?` true the string runs on to the
 next `"` and the definition does not compile as written. Harmless while
 `debug?` is false.
+
+## 24. block.fs: an unwritten block costs a search of every sector, inside a critical section
+
+A block is found by reading sector headers until its id turns up
+(`find-block`), with the four most recently used sectors tried first. A
+block that was never written is therefore known to be missing only after
+every sector has been read, and the whole search runs between
+`begin-critical` and `end-critical`.
+
+### Measured
+
+RP2350 at 150 MHz, 224 sectors, a 14 MB FAT32 volume over `<blocks>`
+holding the html documentation:
+
+| | |
+| --- | --- |
+| Lookup of a block in a remembered sector | 9 us |
+| Lookup of a block that does not exist | 7.6 ms |
+| Blocks unwritten among the first 512 of the volume | 293 |
+| A host reading the volume over USB mass storage, per 512 byte sector | 6.2 ms fetching, 0.6 ms sending |
+
+A filesystem reads unwritten blocks all the time: free space, and
+whatever of its tables formatting left alone. Each one held off every
+other task on the core for 7.6 ms.
+
+### What was done here
+
+One bit per block id below `block-count`, built at `init-block`, set
+before a block is written and cleared after it is deleted; 1764 bytes of
+RAM with 224 sectors. An unwritten block is answered without a search.
+The fetch fell to 0.38 ms a sector and the read rate rose from 58 kB/s to
+314 kB/s. Staging commit 227f86ee.
+
+Lookups of blocks that exist but are in none of the four remembered
+sectors still search everything; a wait of 7.9 ms was seen after the
+change. A full index, two bytes a block, would remove those at about
+28 KB of RAM here.
+
+### Also in block.fs
+
+- `delete-block` leaves a cell on the data stack: `qspi-base block-size +`
+  is pushed ahead of `old-flag!`, which takes two. `delete-blocks` and
+  `copy-block` inherit it. Removed in the same commit.
+- The public `block!` is commented `( addr id -- success )` and returns
+  nothing.
+
+## 25. lock.fs: the timeout path still calls restore-priority for a lock never held
+
+86f3dca5 removes the call to `next-lock-hold` from the still-queued arm of
+`claim-lock`'s timeout path, which ends the corruption of ownership. The
+arm still calls `current-task lock restore-priority`, and
+`restore-priority` assumes the lock is on the task's chain of held locks.
+
+- With another lock held, the walk reaches the end of the chain without
+  finding it and returns; the priority raised for the wait is left as it
+  is.
+- With no lock held, `current-lock-held` is 0 and the walk begins at
+  `0 lock-prev-held @`, address 8, and follows whatever it reads.
+
+`test/common/lock_timeout_test.fs` in the staging repository has the
+case: `' lock::claim-lock lock-timeout-test::run-case-bare`. Not run.
+
+## 26. http_server.fs: reporting an abandoned request can block the task
+
+e53c21be reports the exception with `display-red`, the exception's own
+message and a bell, through `with-error-console`, before it closes the
+endpoint.
+
+- An abandoned browser connection raises `x-timed-out` routinely, so the
+  console shows "timed out" under ordinary load.
+- On a build whose console is USB CDC, `usb-emit` waits for a terminal to
+  be open. With none attached, a server task that catches an exception
+  stops there with its endpoint unclosed, and each further abandoned
+  connection takes another task. By reading; not reproduced.
+
+## 27. Defects found by a static stack check of the whole tree
+
+A checker that follows the data stack through every definition from the
+stack comments was run over `src/`, `extra/` and `test/` at fc6e0cc1. The
+tool, its output and a report are in the private repository
+`zeptoforth-stack-check`, branch `1_stack_check`. Those below were
+confirmed by reading and are not covered by earlier items.
+
+| Where | Word | What is wrong |
+| --- | --- | --- |
+| `src/rp_common/forth/clocks.fs:39-41` | `x-bad-refclk`, `x-bad-vcofreq`, `x-bad-sysclk` | A stray `,` after the string: displaying the exception takes a cell off the stack and compiles it at `here`. |
+| `src/rp2040/forth/pwm.fs:206`, `src/rp2350/forth/pwm.fs:270` | `retard-pwm-phase` | `begin index CH_CSR_PH_RET@ = until`: `=` has one operand of its own and consumes a cell of the caller's each pass. |
+| `src/rp2040/forth/timer.fs:102`, `src/rp2350/forth/timer.fs:108`, `src/rp2350/forth/timer1.fs:107` | `us-counter` | A retry after the low word wraps leaves the rejected reading's two cells under the result. |
+| `src/rp_common/forth/i2c.fs:1508` | `clear-i2c` | `dup i2c-addr @` inside `?dup if` takes the status value for the I2C structure. Balanced; the abort is not cleared. |
+| `src/stm32f407/forth/spi.fs:580`, `stm32f411:684`, `stm32f746:637`, `stm32l476:592` | `buffer>spi` | `port h!` where the 8 bit arm has `port c@`: writes a stray cell to the data register, -2 on the stack. |
+| `src/common/forth/float32.fs:189` | `parse-exponent` | `2drop` after `addr bytes validate-exponent not if`, with `addr` and `bytes` locals: removes two cells of the caller's on an invalid exponent. |
+| `src/common/forth/int_overload.fs:162-166` | `register-int-overload` | Leaves the adapter on the stack for every overload after the first. |
+| `src/common/forth/action.fs:177-179` | `advance-action` | Leaves the action when it is not the schedule's next. |
+| `extra/rp_common/cyw43/cyw43_bus.fs:260` | `>cyw43-wlan` | `cyw43-wlan-tx-buf to buffer` lacks `self`. |
+| `extra/rp_common/net_tools/pico_w_repl_ipv4.fs:225`, `pico_w_repl_ipv6.fs:225` | `do-rx-data` | Leaves `c-addr bytes` for an empty packet. |
+| `extra/common/base64.fs:96`, `:105`, `:113` | `decode-3`, `decode-2`, `decode-1` | `drop` after a failed `parse-base64`, which left only `false`. |
+
+The report also lists stack comments that contradict their code, among
+them the method declarations of `init-tcp-stream`,
+`close-tcp-established` and `send-fin-reply` in `net_ipv4.fs` and of
+`with-fat32-lock` in `fat32.fs`, which omit arguments. About 290 further
+reports have not been read.

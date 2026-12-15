@@ -102,37 +102,13 @@ begin-module net-http
     256 constant uri-buffer-size
 
     \ Output buffer size
-    \ The output buffer is flushed to the endpoint whenever it fills, and
-    \ send-tcp-endpoint does not return until that data has been taken, so
-    \ this sets how many round trips a response costs.  At 512 bytes a
-    \ 23 KiB page took 46 of them, and a host that delays its
-    \ acknowledgements makes each one cost far more than the link's own
-    \ round trip time.
-    \
-    \ This is a member, so the cost is per server task: at 4096 and seven
-    \ tasks it is 28 KiB.  Raising it further buys less each time, the
-    \ round trips falling as the reciprocal, and the gain stops once the
-    \ host's window rather than the waiting is what limits the sender.
-    4096 constant out-buffer-size
+    512 constant out-buffer-size
 
     \ Close delay in ticks
     50000 constant close-delay
     
     \ Timed out connection close delay
     1000 constant timed-out-close-delay
-
-    \ DIAG http-abandoned: the count of requests abandoned because
-    \ handling them raised an exception, and the latest such exception,
-    \ displayed by extra/rp_common/diagnostics/http_diag.fs
-    variable http-abandoned-count
-    variable http-abandoned-exception
-
-    \ Zero the record at boot, so that it reads as empty before the
-    \ servers are started
-    : init-http-abandoned ( -- )
-      0 http-abandoned-count ! 0 http-abandoned-exception !
-    ;
-    initializer init-http-abandoned
 
     \ Our server count
     net-config::max-endpoints 1- 1 max constant http-server-count
@@ -141,12 +117,10 @@ begin-module net-http
     1024 constant http-task-dict-size
 
     \ HTTP task stack size
-    \ 472 bytes were seen in use serving a documentation tree, which
-    \ left little of the original 512.
-    1024 constant http-task-stack-size
+    512 constant http-task-stack-size
 
     \ HTTP task rstack size
-    2048 constant http-task-rstack-size
+    1024 constant http-task-rstack-size
 
   end-module> import
     
@@ -377,6 +351,9 @@ begin-module net-http
       \ KEY? closure
       closure-size cell align member http-key?
 
+      \ ACCEPT-RAW closure
+      closure-size cell align member http-accept-raw
+
       \ Main server loop
       method http-main ( self -- )
 
@@ -395,6 +372,9 @@ begin-module net-http
       \ Carry out KEY?
       method do-http-key? ( self -- flag )
       
+      \ Carry out ACCEPT-RAW
+      method do-http-accept-raw ( addr bytes delimiter self -- bytes' )
+
       \ Find HTTP header newline
       method find-http-newline ( self -- offset | -1 ) 
 
@@ -488,6 +468,7 @@ begin-module net-http
         self self http-type ['] do-http-type bind
         self self http-key ['] do-http-key bind
         self self http-key? ['] do-http-key? bind
+        self self http-accept-raw ['] do-http-accept-raw bind
       ; define new
 
       \ Carry out EMIT
@@ -528,6 +509,28 @@ begin-module net-http
         self http-endpoint @ waiting-rx-data? or
       ; define do-http-key?
       
+      \ Carry out ACCEPT-RAW
+      :noname { addr bytes delimiter self -- bytes' }
+        self http-buffer-fill-size @ self http-buffer-offset @ = if
+          self do-http-key? if self recv-data then
+        then
+        self http-buffer-offset @ { offset }
+        self http-buffer-fill-size @ { fill-size }
+        fill-size offset - bytes min to bytes
+        self http-buffer offset + { buf }
+        delimiter if
+          bytes 0 ?do
+            buf i + c@ delimiter execute if i 1+ to bytes leave then
+          loop
+        then
+        buf addr bytes move
+        bytes self http-buffer-offset +!
+        fill-size self http-buffer-offset @ = if
+          0 self http-buffer-offset !
+          0 self http-buffer-fill-size !
+        then
+      ; define do-http-accept-raw
+
       \ Find HTTP header newline
       :noname { self -- offset | -1 }
         self http-buffer-fill-size @ 0 ?do
@@ -683,9 +686,8 @@ begin-module net-http
                 self [: dup recv-data handle-input ;] try
                 ?dup if
                   nip
-                  \ DIAG http-abandoned
-                  http-abandoned-exception !
-                  1 http-abandoned-count +!
+                  [: display-red try drop display-normal bel ;]
+                  with-error-console
                   \ Received data not yet retired leaves the endpoint
                   \ marked pending, and a pending endpoint is never
                   \ queued as ready again
@@ -838,7 +840,7 @@ begin-module net-http
 
       \ Attempt to serve a page
       :noname { self -- }
-        self self http-key self http-key? [: { self }
+        self self http-key self http-key? self http-accept-raw [: { self }
           self self http-emit ['] true [: ;] self http-type [: { self }
             self uri-len @ -1 = if
               self serve-invalid
@@ -854,7 +856,7 @@ begin-module net-http
             repeat
             self serve-invalid
           ;] with-output-and-type
-        ;] with-input
+        ;] with-input-and-accept-raw
       ; define serve-page
       
       \ Add data to the HTTP buffer
@@ -947,8 +949,6 @@ begin-module net-http
 
     \ Initialize our HTTP servers
     : init-http-servers { port intf -- }
-      0 http-abandoned-count !
-      0 http-abandoned-exception !
       http-server-count 0 ?do
         port intf
         <http-server> http-servers <http-server> class-size i * + init-object

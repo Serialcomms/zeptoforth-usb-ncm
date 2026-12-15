@@ -20,17 +20,15 @@
 
 
 \ FILE     extra/rp_common/diagnostics/diagnostics_all.fs
-\ VERSION  V01  2026-12-10
+\ VERSION  V03  2026-12-13
 \
 \ Load the display words for the inline measurement points and the IPv4
-\ endpoint lister.  Load after zeptoIPv4 and the HTTP server; see
+\ endpoint lister.  Load after zeptoIPv4; see
 \ README.md in this directory for what each needs and answers.
 
 compile-to-flash
 
-#include extra/rp_common/diagnostics/lock_diag.fs
 #include extra/rp_common/diagnostics/frame_process_diag.fs
 #include extra/rp_common/diagnostics/ipv4_endpoints.fs
-#include extra/rp_common/diagnostics/http_diag.fs
 
 compile-to-ram

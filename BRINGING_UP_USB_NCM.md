@@ -33,10 +33,8 @@ redefining one shadows it, so the latest compiled value wins, any number
 of times. Two guards apply: a build whose console is on USB keeps CDC
 whatever the flags say, and a selection with nothing in it falls back to
 the build's defaults. `usb-device::usb-classes` prints what a boot
-selected, and is the authoritative check — reading a flag constant at the
-console can show a stale value after reboots, for the mini-dictionary
-reason under "Things that are not what they look like" below. The whole
-story is in the header of `usb_device.fs` and in `docs/words/usb_device.md`.
+selected, after those guards. The whole story is in the header of
+`usb_device.fs` and in `docs/words/usb_device.md`.
 
 Interface numbers are allocated at boot, in order, to the classes the
 boot selected, so leaving one out renumbers those after it rather than
@@ -428,17 +426,15 @@ to whatever older definition exists, which for a class flag means the
 selection silently stays as it was. End every compile-to-flash session
 that a reboot will follow with `commit-flash`.
 
-**A word in the saved mini-dictionary image cannot be shadowed across a
-reboot.** On a full build, whose setup ends with
-`mini-dict::save-flash-mini-dict`, a flash-compiled redefinition of a
-word that existed at the save wins every lookup until the reboot and none
-after it — the console itself then shows the old value, so it looks like
-lost flash and is not. Words first defined after the save shadow
-correctly. `UPSTREAM_NOTES.md` item 17 has the mechanism and a
-reproduction. The class flags are immune twice over: their `use-` names
-are not in the image, and `init-usb` looks them up with `find-all-dict`,
-a linear walk the mini-dictionary never touches — but the same cannot be
-assumed for any other word a bring-up redefines.
+**A word in the saved mini-dictionary image could not be shadowed across
+a reboot, before upstream 0c94a262.** On a full build of an older kernel,
+a flash-compiled redefinition of a word that existed when the image was
+saved wins every lookup until the reboot and none after it, so it looks
+like lost flash and is not. Fixed upstream; this tree has the fix, and a
+redefined class flag was seen to survive a reboot on 13 December.
+`UPSTREAM_NOTES.md` item 17 has the mechanism. `init-usb` still looks the
+class flags up with `find-all-dict`, a linear walk that depends on
+neither the search order nor the mini-dictionary.
 
 **RAM survives a warm reboot.** Anything in a flash-compiled `buffer:` or
 `variable` keeps its previous contents across `reboot`, so bring-up state

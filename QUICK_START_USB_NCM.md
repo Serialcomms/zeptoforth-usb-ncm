@@ -204,8 +204,9 @@ Leave the board alone for ten seconds. The eject is what makes the board
 write its block cache to flash; a reset that races it can lose part of
 the copy. `usb-class-msc::msc-stops @ .` counts the ejects received.
 
-A desktop may mount the drive again by itself a moment later, because the
-board still reports a medium. Unmount it again before the next step.
+The board then reports no medium, so the drive stays empty on the host
+until `usb-class-msc::msc-insert`, or until the board is reset or plugged
+in again.
 
 ### 12. Protect and serve
 
@@ -225,17 +226,54 @@ change files under the server. It is off again after every reboot.
 
 ```
 false usb-class-msc::msc-write-protect!
+usb-class-msc::msc-insert
 ```
 
-Copy and eject as in steps 10 and 11, wait, then `reboot` so the file
-server reads the new contents, and repeat step 12. A browser keeps served
+The drive reappears on the host. Copy and eject as in steps 10 and 11,
+wait, then `reboot` so the file server reads the new contents, and repeat
+step 12. A browser keeps served
 files for ten minutes (`net-http-files::file-cache-seconds`), so force a
 reload to see a change sooner.
+
+## Part 3: set the clock from NTP
+
+The board needs a DNS server and a route to an NTP server. A host sharing
+its connection, as in step 7, provides both when it is itself online.
+
+### 13. Load the client
+
+With the address obtained (step 8), from the host:
+
+```
+./utils/codeload3.sh -B 115200 -p /dev/ttyUSB0 serial extra/rp2350/net/net_ntp_ipv4.fs
+./utils/codeload3.sh -B 115200 -p /dev/ttyUSB0 serial extra/rp_common/net_tools/usb_ncm_ntp_ipv4.fs
+```
+
+Use `extra/rp2040/net/net_ntp_ipv4.fs` on an RP2040. Loaded like this both
+are in RAM and last until the next reboot.
+
+### 14. Start it and read the time
+
+```
+usb-ncm-ntp::start-client
+usb-ncm-ntp::time.
+```
+
+`start-client` uses `pool.ntp.org`; `s" <name>" usb-ncm-ntp::start-client-with`
+names another server. The client takes a host name, not an address. The
+first reply takes a few seconds, until when `time.` prints `no time
+received yet`. `usb-ncm-ntp::watch-time` prints the time once a second
+until a key is pressed. The time is UTC, and it sets the clock the `rtc`
+module reads.
+
+The client holds one UDP endpoint. With the file server running that is
+the last of `net-config::max-endpoints`.
 
 ## If something goes wrong
 
 | Symptom | Cause |
 | --- | --- |
+| `time.` stays at `no time received yet` | Check `usb-ncm-net::print-ipv4-config` shows the host as the DNS server, and that the host itself can reach the server named. |
 | `unable to parse: usb-ncm-net::init-dhcp-ipv4` | The network layer is not loaded, or was loaded to RAM and lost at a reboot. Load one of the loaders in step 6. |
 | No `enx` interface on the host | NCM is not among the classes this boot selected; check `usb-device::usb-classes`. |
 | `Discovering IPv4 address...` and nothing more | No DHCP server on the link; see step 7. |

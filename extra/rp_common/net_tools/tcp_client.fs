@@ -161,6 +161,9 @@ begin-module net-tcp-client
       \ KEY? closure
       closure-size cell align member tcp-key?
 
+      \ ACCEPT-RAW closure
+      closure-size cell align member tcp-accept-raw
+
       \ TCP handler
       cell member tcp-handler
 
@@ -181,6 +184,9 @@ begin-module net-tcp-client
 
       \ Carry out KEY?
       method do-tcp-key? ( self -- flag )
+
+      \ Carry out ACCEPT-RAW
+      method do-tcp-accept-raw ( addr bytes delimiter self -- bytes' )
 
       \ Initialize state
       method init-tcp-state ( self -- ) 
@@ -231,6 +237,7 @@ begin-module net-tcp-client
       self self tcp-flush-console ['] do-tcp-flush-console bind
       self self tcp-key ['] do-tcp-key bind
       self self tcp-key? ['] do-tcp-key? bind
+      self self tcp-accept-raw ['] do-tcp-accept-raw bind
     ; define new
 
     \ Carry out EMIT
@@ -276,6 +283,28 @@ begin-module net-tcp-client
       self tcp-endpoint @ ?dup if waiting-rx-data? else false then or
     ; define do-tcp-key?
 
+    \ Carry out ACCEPT-RAW
+    :noname { addr bytes delimiter self -- bytes' }
+      self tcp-buffer-fill-size @ self tcp-buffer-offset @ = if
+        self do-tcp-key? if self recv-data then
+      then
+      self tcp-buffer-offset @ { offset }
+      self tcp-buffer-fill-size @ { fill-size }
+      fill-size offset - bytes min to bytes
+      self tcp-buffer offset + { buf }
+      delimiter if
+        bytes 0 ?do
+          buf i + c@ delimiter execute if i 1+ to bytes leave then
+        loop
+      then
+      buf addr bytes move
+      bytes self tcp-buffer-offset +!
+      fill-size self tcp-buffer-offset @ = if
+        0 self tcp-buffer-offset !
+        0 self tcp-buffer-fill-size !
+      then
+    ; define do-tcp-accept-raw
+
     \ Initialize state
     :noname { self -- }
       0 self tcp-buffer-fill-size !
@@ -316,12 +345,28 @@ begin-module net-tcp-client
                 true to established?
                 state TCP_CLOSE_WAIT = if true self closing? ! then
                 0 self endpoint-rx-offset !
-                self recv-data
-                self handle-tcp
-                self send-output
-                self close-tcp
-                0 self tcp-handler !
-                0 self tcp-endpoint !
+                self [: dup recv-data dup handle-tcp send-output ;] try
+                ?dup if
+                  nip
+                  \ Received data not yet retired leaves the endpoint
+                  \ marked pending, and a pending endpoint is never
+                  \ queued as ready again
+                  self endpoint-rx-offset @ -1 <> if
+                    endpoint self tcp-interface @ ['] endpoint-done try
+                    if 2drop then
+                    0 self endpoint-rx-offset !
+                  then
+                  timed-out-close-delay timeout !
+                  endpoint self tcp-interface @ ['] close-tcp-endpoint try
+                  if 2drop then
+                  0 self tcp-handler !
+                  0 self tcp-endpoint !
+                  ?raise
+                else
+                  self close-tcp
+                  0 self tcp-handler !
+                  0 self tcp-endpoint !
+                then
                 exit
               else
                 endpoint intf endpoint-done
@@ -436,10 +481,10 @@ begin-module net-tcp-client
 
     \ Handle TCP connection
     :noname { self -- }
-      self self tcp-key self tcp-key? [: { self }
+      self self tcp-key self tcp-key? self tcp-accept-raw [: { self }
         self self tcp-emit ['] true self tcp-flush-console self tcp-type
         self tcp-handler @ with-output-and-type
-      ;] with-input
+      ;] with-input-and-accept-raw
     ; define handle-tcp
 
     \ Close a connection

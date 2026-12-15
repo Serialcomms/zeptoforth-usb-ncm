@@ -2562,7 +2562,8 @@ begin-module net-ipv6
       
       \ Send an IPv6 TCP SYN+ACK packet
       method send-ipv6-syn-ack
-      ( ipv6-0 ipv6-1 ipv6-2 ipv6-3 addr bytes endpoint self -- ) 
+      ( src-0 src-1 src-2 src-3 dest-0 dest-1 dest-2 dest-3 addr bytes )
+      ( endpoint self -- ) 
 
       \ Send an IPv6 TCP RST packet in response to a SYN packet
       method send-ipv6-rst-for-syn-packet
@@ -3959,6 +3960,10 @@ begin-module net-ipv6
     ; define process-ipv6-ack-syn-received
     
     \ Process an IPv6 ACK packet in TCP_ESTABLISHED state
+    \ The wake is what lets a task blocked in send-tcp-endpoint's
+    \ wait-endpoint continue as soon as its data is acknowledged.  Without
+    \ it that task sleeps out send-check-interval every time it fills the
+    \ send window, whatever the actual round trip time.
     :noname { addr bytes endpoint self -- }
 
       addr bytes endpoint self process-ipv6-basic-ack
@@ -3985,6 +3990,8 @@ begin-module net-ipv6
     ; define process-ipv6-ack-fin-wait-2
     
     \ Process an IPv6 ACK packet in TCP_CLOSE_WAIT state
+    \ A server can still be sending here, so it needs the same wake as
+    \ TCP_ESTABLISHED above.
     :noname { addr bytes endpoint self -- }
 
       addr bytes endpoint self process-ipv6-basic-ack

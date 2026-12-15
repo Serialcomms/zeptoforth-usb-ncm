@@ -2479,7 +2479,7 @@ begin-module net-ipv4
       method send-syn ( endpoint self -- )
       
       \ Send an IPv4 TCP SYN+ACK packet
-      method send-ipv4-syn-ack ( src-addr dest-addr addr bytes endpoint self -- )
+      method send-ipv4-syn-ack ( src-addr addr bytes endpoint self -- )
 
       \ Send an IPv4 TCP RST packet in response to a SYN packet
       method send-ipv4-rst-for-syn-packet ( src-addr addr bytes self -- )
@@ -2995,7 +2995,7 @@ begin-module net-ipv4
     \ Process an IPv4 TCP SYN packet
     :noname { src-addr dest-addr addr bytes self -- }
       src-addr addr bytes self find-listen-ipv4-endpoint if
-        { endpoint } src-addr dest-addr addr bytes endpoint self
+        { endpoint } src-addr addr bytes endpoint self
         [: send-ipv4-syn-ack ;] endpoint with-endpoint
       else
         drop src-addr addr bytes self send-ipv4-rst-for-syn-packet
@@ -3016,7 +3016,7 @@ begin-module net-ipv4
     ; define send-syn
 
     \ Send an IPv4 TCP SYN+ACK packet
-    :noname { src-addr dest-addr addr bytes endpoint self -- }
+    :noname { src-addr addr bytes endpoint self -- }
       prandom endpoint endpoint-init-local-seq!
       addr tcp-seq-no @ rev 1+
       addr bytes tcp-mss@ not if
@@ -3879,9 +3879,9 @@ begin-module net-ipv4
           then
         else
           task::timeout @ { old-timeout }
-          tick dhcp-arp-interval + systick::systick-counter -
-          self swap [: task::timeout ! mac-addr-resolve-sema take ;] try
-          dup ['] task::x-timed-out = if 2drop drop 0 then
+          tick dhcp-arp-interval + systick::systick-counter - task::timeout !
+          self mac-addr-resolve-sema ['] take try
+          dup ['] task::x-timed-out = if 2drop 0 then
           ?raise
           old-timeout task::timeout !
         then
@@ -3895,7 +3895,7 @@ begin-module net-ipv4
       systick::systick-counter dns-resolve-interval - { tick }
       max-dns-resolve-attempts { attempts }
       c-addr bytes self dns-cache lookup-ipv4-addr-by-dns if
-        0= if true exit else drop then
+        0= if true exit then
       else
         2drop
       then

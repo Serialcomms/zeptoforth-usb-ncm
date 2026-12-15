@@ -244,33 +244,12 @@ begin-module lock
   \ Attempted to unlock a lock not owned by the current task
   : x-not-currently-owned ( -- ) ." lock not owned by current task" cr ;
 
-  \ DIAG lock-release: the last failed release-lock ownership check,
-  \ displayed by extra/rp_common/diagnostics/lock_diag.fs.
-  \ Stored rather than printed because the check fails inside the lock's
-  \ slock, where console output could block.
-  variable released-unowned-lock
-  variable released-unowned-holder
-  variable released-unowned-releaser
-
-  \ Zero the record at boot, so that anything in it is a real failure
-  : init-lock-diag ( -- )
-    0 released-unowned-lock ! 0 released-unowned-holder !
-    0 released-unowned-releaser !
-  ;
-  initializer init-lock-diag
-
   commit-flash
-
+  
   \ Unlock a lock
   : release-lock ( lock -- )
     [: { lock }
-      lock lock-holder-task @ current-task <> if
-        \ DIAG lock-release
-        lock released-unowned-lock !
-        lock lock-holder-task @ released-unowned-holder !
-        current-task released-unowned-releaser !
-        ['] x-not-currently-owned ?raise
-      then
+      lock lock-holder-task @ current-task = averts x-not-currently-owned
       lock lock-nest-level @ 0= if
         lock lock-first-wait @ ?dup if { wait }
           wait lock-wait-task @ { task }
@@ -301,27 +280,21 @@ begin-module lock
           lock lock-slock release-slock-block
           lock lock-slock claim-slock
           current-task check-timeout if
-            \ Timed out.  Where the wait is still queued the lock was never
-            \ granted: leave the holder's registration alone, undo only this
-            \ task's wait-time priority boost, and raise.  Installing the
-            \ waiter as the holder here, as this once did, made the real
-            \ holder's release-lock fail x-not-currently-owned.
             wait lock remove-lock-wait if
-              current-task ['] current-lock-held for-task@ ?dup if
-                current-task swap get-priority current-task task-priority!
+              current-task lock restore-priority
+            else
+              lock lock-first-wait @ ?dup if { wait }
+                wait lock-wait-task @ { task }
+                wait lock remove-lock-wait if
+                  task lock next-lock-hold
+                  task ready
+                then
               else
-                current-task task-saved-priority@ current-task task-priority!
-              then
-              wait lock-wait-orig-here @ ram-here!
-              ['] x-timed-out ?raise
+                lock clear-lock-hold
+              then              
             then
-            \ Otherwise release-lock granted this task the lock before the
-            \ timeout was noticed, and the hold is already fully registered,
-            \ so the claim has succeeded; a blocking word inside the critical
-            \ section will still observe the expired timeout.  Forfeiting the
-            \ grant and returning normally, as this once did, ran the
-            \ caller's critical section unlocked and failed its release-lock
-            \ x-not-currently-owned.
+            wait lock-wait-orig-here @ ram-here!
+            ['] x-timed-out ?raise
           then
           wait lock-wait-orig-here @ ram-here!
         else

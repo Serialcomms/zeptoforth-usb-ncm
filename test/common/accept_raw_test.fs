@@ -1,15 +1,15 @@
-\ Copyright (c) 2026 Serialcomms (GitHub)
-\
+\ Copyright (c) 2026 Travis Bemann
+\ 
 \ Permission is hereby granted, free of charge, to any person obtaining a copy
 \ of this software and associated documentation files (the "Software"), to deal
 \ in the Software without restriction, including without limitation the rights
 \ to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
 \ copies of the Software, and to permit persons to whom the Software is
 \ furnished to do so, subject to the following conditions:
-\
+\ 
 \ The above copyright notice and this permission notice shall be included in
 \ all copies or substantial portions of the Software.
-\
+\ 
 \ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 \ IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 \ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
@@ -18,29 +18,39 @@
 \ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 \ SOFTWARE.
 
-\ FILE     extra/rp_common/diagnostics/http_diag.fs
-\ VERSION  V01  2026-12-10
-\
-\ Display the HTTP server's record of abandoned requests (DIAG
-\ http-abandoned in extra/rp_common/net_tools/http_server.fs): how many
-\ requests ended because handling them raised an exception, and the
-\ latest exception's message.  Such a request costs its connection; the
-\ server task returns to listening.
-\
-\   net-http-diag::http-abandoned.
+begin-module accept-raw-test
 
-begin-module net-http-diag
-
-  net-http import
-  net-http-internal import
-
-  \ Display how many requests were abandoned on an exception, and the
-  \ latest exception's message
-  : http-abandoned. ( -- )
-    cr ." requests abandoned: " http-abandoned-count @ .
-    http-abandoned-exception @ ?dup if
-      cr ." latest exception:   " execute
-    then
+  256 constant buf-size
+  
+  : basic-accept-raw-test ( -- )
+    buf-size [: { buf }
+      begin
+        buf buf-size [: $0D = ;] accept-raw { bytes }
+        bytes 0> if
+          buf bytes type
+          buf bytes 1- + c@ $0D =
+        else
+          false
+        then
+      until
+    ;] with-allot
   ;
 
+  : file-accept-raw-test ( path-addr path-bytes -- )
+    buf-size [: ( path-addr path-bytes buf )
+      -rot [: { buf }
+        begin key? while
+          buf buf-size [: $0A = ;] accept-raw { bytes }
+          bytes 0> if
+            buf bytes 1- + c@ $0A = if
+              buf bytes 1- type cr
+            else
+              buf bytes type
+            then
+          then
+        repeat
+      ;] fat32-tools::with-file-input
+    ;] with-allot
+  ;
+  
 end-module

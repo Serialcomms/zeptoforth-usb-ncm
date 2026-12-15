@@ -8,6 +8,14 @@ up; `BRINGING_UP_USB_NCM.md` covers getting there.
 Only `/time` is served by default, by `http_server_time.fs`, which is
 included as the worked example. Everything below it is how to add your own.
 
+As of 15 December 2026 `http_server.fs` is upstream's file unchanged, at
+upstream's sizes: a 512 byte output buffer and task stacks of 512 and
+1024 bytes for each server task. The larger sizes tried here earlier
+(4096, and 1024 and 2048) made pages load in fewer round trips, at 28 KiB
+more RAM across seven tasks. 472 of the 512 bytes of data stack were once
+seen in use serving the documentation tree, so `task::dump-tasks` is
+worth a look under load.
+
 ## Starting it
 
 The network layer must be built without the endpoint process, which
@@ -335,7 +343,10 @@ can be long ones.
 Nothing arbitrates between the host writing blocks over mass storage and
 the file server reading them, so the two must not happen at once. Eject
 the drive on the host before serving; that sends START STOP UNIT, which
-`usb_class_msc.fs` answers with `blks flush-blocks`. For a guard the host
+`usb_class_msc.fs` answers by writing back and then withdrawing the
+medium, so the host sees an empty drive until
+`usb-class-msc::msc-insert`, or until the board is reset or plugged in
+again. `usb-class-msc::msc-eject` does the same from the board. For a guard the host
 cannot forget, `true usb-class-msc::msc-write-protect!` before serving
 makes the medium read-only at the device, with writes refused and the
 mode sense saying so; release it, let the host edit, and rebuild the

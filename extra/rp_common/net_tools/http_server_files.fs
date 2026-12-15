@@ -117,8 +117,8 @@ begin-module net-http-files
   <fat32-dir> class-size buffer: leaf-dir
   <fat32-entry> class-size buffer: dir-entry
 
-  \ Matched to net-http's output buffer, so one read fills it once rather
-  \ than flushing it four times
+  \ One read from the filesystem per this many bytes; net-http flushes
+  \ its own output buffer (out-buffer-size) to the endpoint as it fills
   4096 constant file-buf-size
   file-buf-size buffer: file-buf
 

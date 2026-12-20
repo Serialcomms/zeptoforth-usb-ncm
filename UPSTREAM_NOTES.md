@@ -1188,9 +1188,13 @@ entry test the word cell, at offset 4, and treat zero as empty.
 
 Observed on an `rp2040_big` (7680 entries) with the class-based USB
 stack, zeptoIP and the HTTP file server loaded, after a reboot:
-`mini-dict::flash-mini-dict-free @ .` prints 7406. A count of the
-definitions loaded puts the entries in use at about 7410, so about 270
-are free.
+`mini-dict::flash-mini-dict-free @ .` prints 7406. Counting the entries
+whose word cell is not zero gives 7407 in use, so 273 are free:
+
+    : used-entries ( -- n )
+      0 internal::flash-mini-dict dup internal::flash-mini-dict-size + swap
+      ?do i cell+ @ 0<> if 1+ then 8 +loop
+    ;
 
 Effect: `register-flash-mini-dict-space` tests this variable, so after a
 reboot `x-flash-mini-dict-out-of-space` is not raised when the table
@@ -1213,5 +1217,5 @@ by counting definitions and calibrating on the `rp2040` failure:
 | `setup_full_usb.fs` | 5830 | about 310 free | about 1850 free |
 | `setup_full_usb_device.fs` | 6250 | does not fit | about 1430 free |
 
-`usb_ncm_files_ipv4_all.fs` adds about 1170, which agrees with the 7406
-observed above.
+`usb_ncm_files_ipv4_all.fs` adds about 1170, which agrees with the 7407
+counted above.

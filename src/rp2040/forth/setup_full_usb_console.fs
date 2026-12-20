@@ -71,14 +71,12 @@ compile-to-flash
 \ USB device, console on USB CDC.  CDC is always on.  Mass storage and NCM
 \ are off until asked for.  To enable one, here NCM:
 \
-\   compile-to-flash
-\   true constant use-usb-ncm?
-\   commit-flash
+\   true usb-device::usb-ncm!
 \   usb-core::usb-detach-reboot
 \
-\ and likewise use-usb-cdc? and use-usb-msc?; false turns a class off
-\ again.  Each class is selected on its own.  usb-device::usb-classes
-\ shows what this boot selected.  See src/rp_common/forth/usb_device.fs.
+\ and likewise usb-cdc! and usb-msc!; false turns a class off again.
+\ Each class is selected on its own.  usb-device::usb-classes shows what
+\ this boot selected.  See src/rp_common/forth/usb_device.fs.
 true  constant usb-console?
 true  constant usb-cdc?
 false constant usb-msc?

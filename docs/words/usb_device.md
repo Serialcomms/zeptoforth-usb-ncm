@@ -22,25 +22,24 @@ from the console without rebuilding.
 
 ## Selecting classes at boot
 
-At boot the flash dictionary is searched for the constants
-`use-usb-cdc?`, `use-usb-msc?` and `use-usb-ncm?`. A name that is found
-decides its class; one that is not found takes the build's default. The
-search is a linear walk of the flash dictionary, so the most recently
-compiled definition of a flag always wins. To turn NCM on, for example:
+`usb-cdc!`, `usb-msc!` and `usb-ncm!` take a flag and select or deselect
+a class from the next boot on. To turn NCM on:
 
 ```
-compile-to-flash
-true constant use-usb-ncm?
-commit-flash
+true usb-device::usb-ncm!
 usb-core::usb-detach-reboot
 ```
 
-`false` turns a class off again.
+`false` turns a class off again. The selection can be changed any number
+of times.
 
-`commit-flash` matters: flash writes are buffered, and a reboot before
-the flush loses the definition. Redefining a flag later compiles a new
-constant that shadows the old one, so the selection can be changed any
-number of times.
+Each word compiles a constant to flash, `use-usb-cdc?`, `use-usb-msc?` or
+`use-usb-ncm?`, and commits it. At boot the flash dictionary is searched
+for those names: one that is found decides its class, and one that is not
+takes the build's default. The search is a linear walk of the flash
+dictionary, so the most recently compiled definition wins. Defining the
+constant by hand does the same, provided `commit-flash` follows it: flash
+writes are buffered, and a reboot before the flush loses the definition.
 
 A build whose console is on USB keeps CDC whatever the flags say, since
 losing it would take the console too. With no class selected the device
@@ -78,6 +77,19 @@ Print which classes this boot selected, e.g.
 `cdc: yes   msc: yes   ncm: no`. This is what `init-usb` read at boot,
 so it can differ from the flag constants where a USB console kept CDC or
 a flag was changed since the boot.
+
+##### `usb-cdc!`
+( flag -- )
+
+##### `usb-msc!`
+( flag -- )
+
+##### `usb-ncm!`
+( flag -- )
+
+Select (true) or deselect (false) the class from the next boot on. Takes
+effect at the next boot; `usb-core::usb-detach-reboot` leaves the bus
+tidily first.
 
 ##### `usb-any-class?`
 ( -- flag )

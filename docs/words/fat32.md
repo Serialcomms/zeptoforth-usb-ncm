@@ -398,6 +398,12 @@ returned, copied into the buffer *c-addr u* and truncated to fit it.
 Returns zero bytes where the entry has no long name, where the long name
 entry chain was out of sequence, or where its checksum did not match the
 short entry that terminated it. `rewind-dir` resets the collected state.
+
+##### `rewind-dir`
+( dir -- )
+
+Return an open directory to its first entry, so that it can be read
+again with `read-dir`.
     
 ##### `create-file`
 ( c-addr u new-file dir -- )

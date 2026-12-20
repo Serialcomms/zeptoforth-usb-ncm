@@ -2300,7 +2300,7 @@ begin-module fat32
       dir dir-long-name-len @ u min { bytes }
       dir dir-long-name c-addr bytes move
       c-addr bytes
-    ; define dir-long-name@ 
+    ; define dir-long-name@
     
     :noname ( c-addr u new-file dir -- )
       dup dir-open @ averts x-not-open

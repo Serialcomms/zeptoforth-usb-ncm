@@ -44,9 +44,37 @@ UART and the board off the USB bus until a class is selected.
 `setup_full_usb_console.fs` moves the console to the USB serial port, as
 `setup_full_usb.fs` does.
 
-The mass storage class presents the block device given to
-`usb::set-usb-blocks`, chosen as the README describes for `full_usb`
-builds. Without one the drive has no medium.
+## What each class needs
+
+Selecting a class makes it enumerate. Two of the three need something
+more before they are of use:
+
+| Class | Host sees | Also needed |
+| --- | --- | --- |
+| CDC | a serial port | nothing |
+| Mass storage | a drive with no medium | a block device |
+| NCM | a network interface | a network stack on the board |
+
+Mass storage presents the block device given to `usb::set-usb-blocks`.
+Until one is given the host is told there is no medium, and a desktop
+shows no drive. *Exposing Filesystems with USB Mass Storage Device Class*
+in the README has the lines to compile for each kind of block device;
+they apply to these builds as to `full_usb`.
+
+NCM carries Ethernet frames and nothing else; see USB NCM Words for the
+frame interface a network stack attaches to.
+
+Two loaders in `extra/rp_common` supply both:
+
+| Loader | Gives |
+| --- | --- |
+| `usb_ncm_net_ipv4_all.fs` | zeptoIPv4 on the NCM link |
+| `usb_ncm_files_ipv4_all.fs` | that, the HTTP file server, and the flash block store as the mass storage drive |
+
+Load one over the console and reboot; `BUILDING_AND_USING_ZEPTOIP.md`
+has the steps. `usb_ncm_files_ipv4_all.fs` sets the mass storage block
+device itself, so do not also compile an `init-usb-blocks` from the
+README with it.
 
 ## Selecting classes at boot
 

@@ -1174,3 +1174,44 @@ them the method declarations of `init-tcp-stream`,
 `close-tcp-established` and `send-fin-reply` in `net_ipv4.fs` and of
 `with-fat32-lock` in `fat32.fs`, which omit arguments. About 290 further
 reports have not been read.
+
+## 28. minidict.fs: flash-mini-dict-free is wrong after a boot from a saved mini-dictionary
+
+`compute-flash-mini-dict-free` starts from the entry count less one and
+subtracts one for each entry whose first cell is zero. Those are the
+empty entries, so after a boot that loads the saved image the variable
+holds the number of entries in use, less one, and not the number free.
+
+The loop tests the hash cell with `0 r3 cmp_,#_  ne bc>  1 r2 subs_,#_`,
+which skips the subtraction for an occupied entry. The words that add an
+entry test the word cell, at offset 4, and treat zero as empty.
+
+Observed on an `rp2040_big` (7680 entries) with the class-based USB
+stack, zeptoIP and the HTTP file server loaded, after a reboot:
+`mini-dict::flash-mini-dict-free @ .` prints 7406. A count of the
+definitions loaded puts the entries in use at about 7410, so about 270
+are free.
+
+Effect: `register-flash-mini-dict-space` tests this variable, so after a
+reboot `x-flash-mini-dict-out-of-space` is not raised when the table
+fills, and the add words then probe a full table without finding a free
+entry. By reading; a full table after a reboot was not reproduced. On a
+first load the table is cleared and counted down correctly, and the
+exception is raised: an `rp2040` (6144 entries) reported it part way
+through `usb_class_ncm.fs`.
+
+Suggested: test the word cell and subtract when it is not zero.
+
+### Entries the class-based USB stack needs
+
+It defines about 420 more words than `usb_core_and_cdc.fs` and `usb.fs`
+(about 650 against 230). Estimated entries in use after the setup file,
+by counting definitions and calibrating on the `rp2040` failure:
+
+| Setup file | Entries | `rp2040` (6144) | `rp2040_big` (7680) |
+| --- | --- | --- | --- |
+| `setup_full_usb.fs` | 5830 | about 310 free | about 1850 free |
+| `setup_full_usb_device.fs` | 6250 | does not fit | about 1430 free |
+
+`usb_ncm_files_ipv4_all.fs` adds about 1170, which agrees with the 7406
+observed above.

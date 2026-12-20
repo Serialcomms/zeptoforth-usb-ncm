@@ -18,6 +18,8 @@
 \ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 \ SOFTWARE.
 
+\ VERSION  V02  2026-12-20
+\
 \ Serve files from the board's own flash over the USB CDC-NCM link.
 \
 \ net_tools/http_server_files.fs serves a FAT32 filesystem, and
@@ -27,11 +29,14 @@
 \ board as a drive, copy a site onto it, and then fetch it over the network
 \ interface.
 \
-\ The filesystem must already hold an MBR with a FAT32 partition in slot 0,
-\ which is what a host gets by formatting the drive mass storage presents.
-\ init-fs reads that partition, so format and populate the drive
-\ first, and eject it before serving: nothing arbitrates between the host
-\ writing blocks and this reading them.  true
+\ The medium must hold an MBR with a FAT32 partition in slot 0.  A new
+\ medium is formatted from the board:
+\
+\   usb-ncm-files::format-site-medium
+\
+\ after which the host sees the drive change and can mount it and copy
+\ files to it.  Eject the drive at the host before serving: nothing
+\ arbitrates between the host writing blocks and this reading them.  true
 \ usb-class-msc::msc-write-protect! before serving is the guard the host
 \ cannot forget: the medium goes read-only at the device until released.
 \

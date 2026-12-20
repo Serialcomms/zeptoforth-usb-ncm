@@ -20,6 +20,34 @@ Every class is compiled into both builds. Which of them a boot offers is
 decided at every boot, each class on its own, so the class mix is changed
 from the console without rebuilding.
 
+## Building
+
+Both are loaded like `setup_full_usb.fs`. `<platform>` is `rp2350`,
+`rp2350_16mib`, `rp2350_1core` or `rp2350_1core_16mib`. Onto a board
+running the kernel, with the console on the UART:
+
+```
+utils/codeload3.sh -B 115200 -p <tty device> serial src/<platform>/forth/setup_full_usb_device.fs
+```
+
+or, for a complete image:
+
+```
+utils/make_uf2_image.sh <version> <platform> <tty device> full_usb_device
+```
+
+and likewise `setup_full_usb_console.fs` and `full_usb_console`. The
+release image scripts do not build either.
+
+After a reboot, `setup_full_usb_device.fs` leaves the console on the
+UART and the board off the USB bus until a class is selected.
+`setup_full_usb_console.fs` moves the console to the USB serial port, as
+`setup_full_usb.fs` does.
+
+The mass storage class presents the block device given to
+`usb::set-usb-blocks`, chosen as the README describes for `full_usb`
+builds. Without one the drive has no medium.
+
 ## Selecting classes at boot
 
 `usb-cdc!`, `usb-msc!` and `usb-ncm!` take a flag and select or deselect

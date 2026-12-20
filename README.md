@@ -157,6 +157,8 @@ where \<type> is one of:
 * `mini` (i.e. without fixed number, allocator, scheduler, or disassembler support, without swdcom support)
 * `mini_swdcom` (i.e. without fixed number, allocator, scheduler, or disassembler support, including swdcom support)
 
+For the RP2350 there are also the setup files `setup_full_usb_device.fs` and `setup_full_usb_console.fs`, which are not built as release images. They build a USB device whose classes (CDC serial, Mass Storage, CDC-NCM networking) are selected at boot; see `docs/words/usb_device.md`.
+
 and where \<platform> is one of
 
 * `stm32f407`

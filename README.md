@@ -175,7 +175,7 @@ The `rp2040_big_16mib` platform is the same as the `rp2040_big` platform except 
 
 The `rp2350` and `rp2350_16mib` platforms only differ in that the full 16 MiB of Quad SPI flash is used by `rp2350_16mib` builds, with the lower 2 MiB being used for the zeptoforth kernel and flash dictionary and the upper 14 MiB being used for block/FAT32 storage, whereas for `rp2350` builds only 2 MiB are available for block/FAT32 storage. Note that there are no `mini` builds available for the `rp2350_16mib` platform, as `mini` builds do not support block/FAT32 storage.
 
-For the RP2350 there are also the setup files `setup_full_usb_device.fs` and `setup_full_usb_console.fs`, which are not built as release images. They build a USB device whose classes (CDC serial, Mass Storage, CDC-NCM networking) are selected at boot; see `docs/words/usb_device.md`.
+For the RP2350 and the `rp2040_big` platforms there are also the setup files `setup_full_usb_device.fs` and `setup_full_usb_console.fs`, which are not built as release images. They build a USB device whose classes (CDC serial, Mass Storage, CDC-NCM networking) are selected at boot; see `docs/words/usb_device.md`.
 
 \* There is no cornerstone for STM32F411 builds, because a cornerstone would exhaust all the remaining flash space on these targets.
 

@@ -49,7 +49,7 @@
 #include src/rp_common/forth/pio_pool.fs
 #include src/rp2040/forth/timer.fs
 #include src/rp2040/forth/rng.fs
-#include src/rp2040_big_16mib/forth/qspi.fs
+#include src/rp2040/forth/qspi.fs
 #include src/common/forth/block.fs
 #include src/common/forth/edit.fs
 #include src/rp2040/forth/dma.fs
@@ -68,22 +68,22 @@
 #include src/common/forth/simple_blocks_fat32.fs
 compile-to-flash
 
-\ The one choice that needs a build: the console lives on USB CDC.  The
-\ classes are all compiled and all on by default; which ones a boot
-\ actually offers is decided at boot, so changing the class mix needs no
-\ rebuild and no other setup file.  Compile a flag and reboot:
+\ USB device, console on the UART.  No class is enabled, and the board
+\ does not appear on the bus, until a class is asked for.  To enable one,
+\ here NCM:
 \
 \   compile-to-flash
-\   false constant use-usb-ncm?
+\   true constant use-usb-ncm?
 \   commit-flash
 \   usb-core::usb-detach-reboot
 \
-\ usb-device::usb-classes reports what a boot selected.  CDC stays on
-\ whatever the flags say, because the console is on it.  See the header
-\ of src/rp_common/forth/usb_device.fs for the whole story.
-true  constant usb-console?
-true  constant usb-msc?
-true  constant usb-ncm?
+\ and likewise use-usb-cdc? and use-usb-msc?; false turns a class off
+\ again.  Each class is selected on its own.  usb-device::usb-classes
+\ shows what this boot selected.  See src/rp_common/forth/usb_device.fs.
+false constant usb-console?
+false constant usb-cdc?
+false constant usb-msc?
+false constant usb-ncm?
 #include src/rp_common/forth/usb_constants.fs
 #include src/rp_common/forth/usb_cdc_buffers.fs
 #include src/rp_common/forth/usb_core.fs

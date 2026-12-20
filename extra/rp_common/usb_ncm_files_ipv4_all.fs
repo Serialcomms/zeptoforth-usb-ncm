@@ -20,8 +20,9 @@
 
 \ Serve files from the board's flash over the USB CDC-NCM link.
 \
-\ This needs a build with the class-based USB stack and the FAT32 files:
-\ setup_full_usb_all.fs, setup_full_usb_ncm.fs or setup_full_ncm_only.fs.
+\ This needs a build with the class-based USB stack, setup_full_usb_device.fs
+\ or setup_full_usb_console.fs, with the NCM class enabled, and the mass
+\ storage class too if the host is to write the files.
 \
 \ The time handler is included alongside the file server, since the two
 \ share one server and /time is a cheap check that the server is answering

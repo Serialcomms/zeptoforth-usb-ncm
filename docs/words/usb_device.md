@@ -1,19 +1,24 @@
 # USB Device Words
 
 This page describes the class-based USB stack, built on the RP2350 by
-`setup_full_usb_all.fs`, `setup_full_usb_ncm.fs` and
-`setup_full_ncm_only.fs`. `setup_full_usb.fs` and
-`setup_full_msc_only.fs` build the earlier stack in
-`usb_core_and_cdc.fs`, to which this page does not apply. The
+two setup files:
+
+| Setup file | Console | Classes enabled as built |
+| --- | --- | --- |
+| `setup_full_usb_device.fs` | UART | none |
+| `setup_full_usb_console.fs` | USB CDC | CDC |
+
+`setup_full_usb.fs` and `setup_full_msc_only.fs` build the earlier stack
+in `usb_core_and_cdc.fs`, to which this page does not apply. The
 class-based stack is written for the RP2040 as well but has not been run
 on one.
 
-The stack is a composite device assembled from class drivers: CDC (the
-console), MSC (a mass storage drive backed by a block device) and NCM (a
-network interface). Which classes a build *can* offer is fixed when the
-build's setup file is compiled; which of those a boot *does* offer is
-decided at every boot, so the class mix can be changed from the console
-without rebuilding.
+The stack is a composite device assembled from class drivers: CDC (a
+serial port, and the console where the build puts it there), MSC (a mass
+storage drive backed by a block device) and NCM (a network interface).
+Every class is compiled into both builds. Which of them a boot offers is
+decided at every boot, each class on its own, so the class mix is changed
+from the console without rebuilding.
 
 ## Selecting classes at boot
 
@@ -21,24 +26,30 @@ At boot the flash dictionary is searched for the constants
 `use-usb-cdc?`, `use-usb-msc?` and `use-usb-ncm?`. A name that is found
 decides its class; one that is not found takes the build's default. The
 search is a linear walk of the flash dictionary, so the most recently
-compiled definition of a flag always wins. To turn NCM off, for example:
+compiled definition of a flag always wins. To turn NCM on, for example:
 
 ```
 compile-to-flash
-false constant use-usb-ncm?
+true constant use-usb-ncm?
 commit-flash
 usb-core::usb-detach-reboot
 ```
+
+`false` turns a class off again.
 
 `commit-flash` matters: flash writes are buffered, and a reboot before
 the flush loses the definition. Redefining a flag later compiles a new
 constant that shadows the old one, so the selection can be changed any
 number of times.
 
-Two guards apply. A build whose console is on USB keeps CDC whatever the
-flags say, since losing it would take the console too; and a selection
-with nothing in it falls back to the build's defaults rather than
-enumerating a device with no interfaces.
+A build whose console is on USB keeps CDC whatever the flags say, since
+losing it would take the console too. With no class selected the device
+is not attached to the bus and the host sees nothing.
+
+Enabling CDC on the UART build gives the host a serial port but leaves
+the console on the UART. `usb::usb-console` moves the console to that
+port until the next boot, and raises `x-usb-cdc-not-enabled` if CDC is
+off.
 
 Interface numbers are assigned at boot, in order, to the classes that
 are present, and the configuration descriptor is written at boot to
@@ -65,8 +76,14 @@ These words are in `usb-device`.
 
 Print which classes this boot selected, e.g.
 `cdc: yes   msc: yes   ncm: no`. This is what `init-usb` read at boot,
-after the two guards above, so it can differ from the flag constants
-where a guard applied or a flag was changed since the boot.
+so it can differ from the flag constants where a USB console kept CDC or
+a flag was changed since the boot.
+
+##### `usb-any-class?`
+( -- flag )
+
+Whether this boot selected any class. Where it did not, the device is
+not attached to the bus.
 
 ### `usb-core`
 

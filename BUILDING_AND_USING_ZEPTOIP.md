@@ -290,7 +290,7 @@ After this point the only differences between bringing up the ENC28J60 and the C
 
 The USB CDC-NCM function carries Ethernet frames over the board's own USB port, so it needs no extra hardware and no firmware upload. It differs from the CYW43439 and ENC28J60 in two ways that matter here.
 
-First, the class driver is part of the USB stack in the image rather than something loaded on top, so the image must be built on an RP2350 from `setup_full_usb_all.fs`, `setup_full_usb_ncm.fs` or `setup_full_ncm_only.fs`. Loading the network side is then:
+First, the class driver is part of the USB stack in the image rather than something loaded on top, so the image must be built on an RP2350 from `setup_full_usb_device.fs` or `setup_full_usb_console.fs`, with the NCM class enabled as `docs/words/usb_device.md` describes. Loading the network side is then:
 
 ```
 utils/codeload3.sh -B 115200 -p <your console tty device> serial extra/rp_common/usb_ncm_net_ipv4_all.fs

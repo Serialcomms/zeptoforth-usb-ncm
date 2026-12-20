@@ -1,11 +1,19 @@
 # USB Device Words
 
-The USB stack on the RP2040 and RP2350 is a composite device assembled
-from class drivers: CDC (the console), MSC (a mass storage drive backed
-by a block device) and NCM (a network interface). Which classes a build
-*can* offer is fixed when the build's setup file is compiled; which of
-those a boot *does* offer is decided at every boot, so the class mix can
-be changed from the console without rebuilding.
+This page describes the class-based USB stack, built on the RP2350 by
+`setup_full_usb_all.fs`, `setup_full_usb_ncm.fs` and
+`setup_full_ncm_only.fs`. `setup_full_usb.fs` and
+`setup_full_msc_only.fs` build the earlier stack in
+`usb_core_and_cdc.fs`, to which this page does not apply. The
+class-based stack is written for the RP2040 as well but has not been run
+on one.
+
+The stack is a composite device assembled from class drivers: CDC (the
+console), MSC (a mass storage drive backed by a block device) and NCM (a
+network interface). Which classes a build *can* offer is fixed when the
+build's setup file is compiled; which of those a boot *does* offer is
+decided at every boot, so the class mix can be changed from the console
+without rebuilding.
 
 ## Selecting classes at boot
 

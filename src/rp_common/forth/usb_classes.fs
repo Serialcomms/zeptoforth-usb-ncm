@@ -184,7 +184,9 @@ continue-module usb
       usb-key-lock init-slock
       usb-emit-lock init-slock
 
-      usb-insert-device
+      \ With no class selected there is nothing to enumerate: stay off
+      \ the bus.
+      usb-any-class? if usb-insert-device then
 
       usb-console? if switch-to-usb-console then
     ;
@@ -203,8 +205,14 @@ continue-module usb
     
   end-module> import
 
+  \ The console cannot move to USB without the CDC class
+  : x-usb-cdc-not-enabled ( -- ) ." USB CDC class is not enabled" cr ;
+
   \ Select the USB serial console
-  : usb-console ( -- ) switch-to-usb-console ;
+  : usb-console ( -- )
+    usb-device::usb-cdc-enabled? @ averts x-usb-cdc-not-enabled
+    switch-to-usb-console
+  ;
 
   \ Set the curent input to usb within an xt
   : with-usb-input ( xt -- )

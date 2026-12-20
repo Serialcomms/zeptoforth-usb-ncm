@@ -205,7 +205,7 @@ Note that the general unsuitability of FAT32 for in-on board flash is tempered b
 
 ## Exposing Filesystems with USB Mass Storage Device Class
 
-If you have installed a `full_msc_only` or `full_usb` build, you can (except if you used a PicoCalc installer script, where the SD card is always selected as the block device to expose) select a block device to expose via the USB Mass Storage Device class. Unless you are using a PicoCalc, you must follow one of the sets of steps below before the USB Mass Storage Device class will become available.
+If you have installed a `full_msc_only` or `full_usb` build, or one from `setup_full_usb_device.fs` or `setup_full_usb_console.fs` with the mass storage class selected, you can (except if you used a PicoCalc installer script, where the SD card is always selected as the block device to expose) select a block device to expose via the USB Mass Storage Device class. Unless you are using a PicoCalc, you must follow one of the sets of steps below before the USB Mass Storage Device class will become available.
 
 The simplest approach is to expose the block device that is already configured for be the default filesystem on boot. This can be done by compiling:
 

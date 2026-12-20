@@ -1,12 +1,12 @@
 # USB NCM Words
 
-The NCM class driver gives the RP2350 a network interface over USB, in a
-build with the class-based USB stack (see USB Device Words): the device
-appears to the host as a CDC-NCM Ethernet adapter, which Linux, macOS
-and Windows 10 or later drive with their own in-box drivers. The class
-driver carries whole Ethernet frames in both directions and knows
-nothing of IP; a network stack attaches to it through the frame
-interface below (zeptoIP attaches through
+The NCM class driver gives the RP2350 and RP2040 a network interface
+over USB, in a build with the class-based USB stack (see USB Device
+Words): the device appears to the host as a CDC-NCM Ethernet adapter,
+which Linux, macOS and Windows 10 or later drive with their own in-box
+drivers. The class driver carries whole Ethernet frames in both
+directions and knows nothing of IP; a network stack attaches to it
+through the frame interface below (zeptoIP attaches through
 `extra/rp_common/usb_ncm/usb_ncm_frame.fs`), and frame-level tools can
 use it directly with no network stack at all.
 

@@ -1,7 +1,7 @@
 # USB Device Words
 
-This page describes the class-based USB stack, built on the RP2350 by
-two setup files:
+This page describes the class-based USB stack, built on the RP2350 and
+on the `rp2040_big` platforms by two setup files:
 
 | Setup file | Console | Classes enabled as built |
 | --- | --- | --- |
@@ -9,9 +9,12 @@ two setup files:
 | `setup_full_usb_console.fs` | USB CDC | CDC |
 
 `setup_full_usb.fs` and `setup_full_msc_only.fs` build the earlier stack
-in `usb_core_and_cdc.fs`, to which this page does not apply. The
-class-based stack is written for the RP2040 as well but has not been run
-on one.
+in `usb_core_and_cdc.fs`, to which this page does not apply.
+
+The class-based stack defines too many words for the flash dictionary
+index of the `rp2040` and `rp2040_1core` platforms, so there are no
+setup files for those. On the RP2040 it has had a functional test only,
+on `rp2040_big`.
 
 The stack is a composite device assembled from class drivers: CDC (a
 serial port, and the console where the build puts it there), MSC (a mass
@@ -22,9 +25,9 @@ from the console without rebuilding.
 
 ## Building
 
-Both are loaded like `setup_full_usb.fs`. `<platform>` is `rp2350`,
-`rp2350_16mib`, `rp2350_1core` or `rp2350_1core_16mib`. Onto a board
-running the kernel, with the console on the UART:
+Both are loaded like `setup_full_usb.fs`. `<platform>` is one of the
+`rp2350` platforms or one of the `rp2040` platforms with `big` in its
+name. Onto a board running the kernel, with the console on the UART:
 
 ```
 utils/codeload3.sh -B 115200 -p <tty device> serial src/<platform>/forth/setup_full_usb_device.fs

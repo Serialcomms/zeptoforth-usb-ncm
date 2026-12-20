@@ -29,7 +29,12 @@
 \ file; whatever it leaves undefined takes the default below, which is the
 \ console and mass storage, as the builds have always been.  Then at every
 \ boot the dictionary is searched for use-usb-cdc?, use-usb-msc? and
-\ use-usb-ncm?, so the selection can be changed without rebuilding:
+\ use-usb-ncm?, so the selection can be changed without rebuilding.
+\ usb-cdc!, usb-msc! and usb-ncm! below compile and flush such a constant:
+\
+\   true usb-device::usb-ncm!
+\
+\ which is the same as
 \
 \   compile-to-flash
 \   true constant use-usb-ncm?
@@ -135,6 +140,25 @@ begin-module usb-device
     { default }
     flash-latest find-all-dict ?dup if >xt execute else default then
   ;
+
+  \ Compile a class flag to flash as a constant, whatever is being
+  \ compiled to at the time, and flush it, for the next boot to find
+  : set-class-flag ( flag addr bytes -- )
+    compiling-to-flash? { was-flash? }
+    get-current { old-current }
+    rot 0<> -rot
+    compile-to-flash
+    forth set-current
+    internal::constant-with-name
+    old-current set-current
+    was-flash? not if compile-to-ram then
+    commit-flash
+  ;
+
+  \ Select or deselect a class from the next boot on
+  : usb-cdc! ( flag -- ) s" use-usb-cdc?" set-class-flag ;
+  : usb-msc! ( flag -- ) s" use-usb-msc?" set-class-flag ;
+  : usb-ncm! ( flag -- ) s" use-usb-ncm?" set-class-flag ;
 
   \ Read the class flags.  A USB console keeps CDC.
   : read-usb-class-flags ( -- )

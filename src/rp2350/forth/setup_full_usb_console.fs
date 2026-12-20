@@ -73,10 +73,22 @@
 #include src/rp2350/forth/psram_block_dev.fs
 #include src/common/forth/simple_blocks_fat32.fs
 compile-to-flash
-false constant usb-console?
-false constant usb-cdc?
+
+\ USB device, console on USB CDC.  CDC is always on.  Mass storage and NCM
+\ are off until asked for.  To enable one, here NCM:
+\
+\   compile-to-flash
+\   true constant use-usb-ncm?
+\   commit-flash
+\   usb-core::usb-detach-reboot
+\
+\ and likewise use-usb-cdc? and use-usb-msc?; false turns a class off
+\ again.  Each class is selected on its own.  usb-device::usb-classes
+\ shows what this boot selected.  See src/rp_common/forth/usb_device.fs.
+true  constant usb-console?
+true  constant usb-cdc?
 false constant usb-msc?
-true  constant usb-ncm?
+false constant usb-ncm?
 #include src/rp_common/forth/usb_constants.fs
 #include src/rp_common/forth/usb_cdc_buffers.fs
 #include src/rp_common/forth/usb_core.fs

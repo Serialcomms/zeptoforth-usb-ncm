@@ -97,7 +97,7 @@ true  constant usb-ncm?
 #include src/rp_common/forth/usb_class_msc.fs
 #include src/rp_common/forth/usb_class_ncm.fs
 #include src/rp_common/forth/usb_device.fs
-#include src/rp_common/forth/usb.fs
+#include src/rp_common/forth/usb_classes.fs
 #include src/common/forth/save_minidict.fs
 
 \ Set a cornerstone to enable deleting everything compiled after this code
